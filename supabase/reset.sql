@@ -9,7 +9,7 @@ begin
   for r in select oid::regprocedure as sig from pg_proc
            where pronamespace = 'public'::regnamespace
              and (proname like 'mafia\_%' or proname like '\_%' or proname like 'poll\_%' or proname like 'buzz%'
-               or proname in ('create_group', 'join_group', 'get_state', 'new_event', 'set_event_flag', 'set_gift', 'add_draw',
+               or proname in ('create_group', 'join_group', 'get_state', 'new_event', 'set_event_flag', 'set_gift', 'set_gift_photo', 'get_gift_photo', 'add_draw',
                  'add_scores', 'undo_scores', 'seed_members', 'submit_survey', 'get_my_survey', 'export_survey', 'save_results',
                  'clear_results', 'get_results', 'set_reveal'))
   loop execute 'drop function ' || r.sig || ' cascade'; end loop;

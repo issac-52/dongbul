@@ -10,9 +10,9 @@ const giftDone = computed(() => g.members.filter(m => m.has_gift).length)
 const top = computed(() => g.members.map(m => ({ ...m, total: g.score(m.id) })).filter(m => m.total !== 0).sort((a, b) => b.total - a.total).slice(0, 3))
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 async function share() {
-  const text = `동불 ${g.event.name} 입장 링크\n${link.value}\n(입장 코드 ${g.group.code})`
-  if (navigator.share) { try { await navigator.share({ text }); return } catch {} }
-  showToast((await copyText(text)) ? '초대 링크를 복사했어요' : '복사하지 못했어요')
+  // 주소만 넘긴다. 붙여 넣었을 때 다른 글자가 섞이지 않게.
+  if (navigator.share) { try { await navigator.share({ url: link.value }); return } catch {} }
+  showToast((await copyText(link.value)) ? '초대 링크를 복사했어요' : '복사하지 못했어요')
 }
 </script>
 

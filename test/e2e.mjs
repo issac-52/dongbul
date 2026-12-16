@@ -64,6 +64,7 @@ for (let i = 0; i < 5; i++) {
   const p = pages[i]
   await p.goto(`${BASE}#/g/${gid}/gift`)
   await p.getByPlaceholder('예: 충전식 손난로').fill(`선물${i}`)
+  if (i === 0) { await p.locator('input[type=file]').setInputFiles('/tmp/gift.jpg'); await p.locator('.thumb').waitFor() }
   await p.getByRole('button', { name: '선물 등록' }).click()
   await p.getByRole('button', { name: /고쳐서 저장|저장했어요/ }).waitFor()
 }
@@ -74,9 +75,19 @@ await host.getByRole('switch', { name: '선물 목록 공개' }).click(); await 
 await pages[5].locator('.gift-box').first().waitFor({ timeout: 8000 })
 assert.equal(await pages[5].getByText('선물0').count(), 0)          // 상자를 열기 전에는 내용이 안 보인다
 await pages[5].locator('.gift-box').first().click(); await pages[5].locator('.gift-card').first().waitFor()
+await sleep(700)
+if (await pages[5].locator('.viewer').count()) await pages[5].locator('.viewer').click()
 await sleep(250); await shot(pages[5], '03-gift')
-await pages[5].getByRole('button', { name: '모두 열기' }).click(); await pages[5].getByText('선물0').waitFor()
+await pages[5].getByRole('button', { name: '모두 열기' }).click(); await pages[5].getByText('선물0').first().waitFor()
 await pages[5].locator('.gift-card').nth(4).waitFor()
+// 사진을 올린 선물은 카드에 사진이 보이고, 누르면 크게 뜬다
+await pages[5].locator('.gift-photo').waitFor(); assert.equal(await pages[5].locator('.gift-photo').count(), 1)
+await pages[5].locator('.gift-card.has-photo').click(); await pages[5].locator('.viewer img').waitFor()
+const dims = await pages[5].locator('.viewer img').evaluate(i => [i.naturalWidth, i.naturalHeight]); assert.deepEqual(dims, [900, 675])
+await sleep(700); await pages[5].screenshot({ path: `${SHOTS}/03b-gift-photo.png` })
+await pages[5].locator('.viewer').click(); await sleep(200); assert.equal(await pages[5].locator('.viewer').count(), 0)
+// 올린 사람이 다시 들어와도 미리 보기가 남아 있다
+await pages[0].goto(`${BASE}#/g/${gid}/gift`); await pages[0].locator('.thumb').waitFor()
 
 // 4. 뽑기 (팀 나누기 포함)
 const dp = pages[2]

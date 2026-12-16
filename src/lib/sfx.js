@@ -53,6 +53,8 @@ export const sfx = {
   pop() { tone({ f: 320, f2: 880, d: 0.09, g: 0.3 }); noise({ d: 0.03, g: 0.08, freq: 2500 }) },
   // 선물 상자 열기: 퐁 + 반짝
   open() { tone({ f: 260, f2: 980, d: 0.11, g: 0.32 }); noise({ d: 0.04, g: 0.1, freq: 3000 }); notes([1568, 2093, 2637], 'sine', 0.06, 0.25, 0.09) },
+  // 탕: 짧고 센 잡음 + 낮게 떨어지는 울림
+  bang() { noise({ d: 0.22, g: 0.55, freq: 900 }); noise({ d: 0.08, g: 0.4, freq: 3200 }); tone({ f: 170, f2: 40, d: 0.32, g: 0.5 }) },
   ding() { tone({ f: 1318, d: 0.7, g: 0.22 }); tone({ f: 1976, d: 0.5, g: 0.1 }) },
   wrong() { tone({ type: 'sawtooth', f: 170, f2: 100, d: 0.4, g: 0.22 }) },
   tick() { tone({ type: 'square', f: 1100, d: 0.03, g: 0.08 }) },

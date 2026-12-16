@@ -133,6 +133,8 @@ create table if not exists public.mafia_actions (
 -- 정답자 기록(정답 연출용). 이전 버전에서 올라온 테이블에도 추가되도록 따로 둔다.
 alter table public.buzzer_rounds add column if not exists winner uuid references public.members(id) on delete set null;
 alter table public.buzzer_rounds add column if not exists win_points int;
+-- 선물 사진(선택). 폰에서 줄인 JPEG를 data URL 그대로 넣는다. 목록에는 싣지 않고 열 때만 따로 읽는다.
+alter table public.gifts add column if not exists photo text;
 
 alter table public.groups enable row level security;
 alter table public.members enable row level security;
@@ -277,9 +279,9 @@ begin
         'id', m.id, 'name', m.name,
         'has_gift', exists(select 1 from gifts x where x.member_id = m.id and x.event_id = e.id)
       ) order by m.created_at, m.id), '[]'::jsonb) from members m where m.group_id = p_group),
-    'my_gift', (select jsonb_build_object('title', title, 'hint', hint) from gifts where member_id = v_me and event_id = e.id),
+    'my_gift', (select jsonb_build_object('title', title, 'hint', hint, 'has_photo', photo is not null) from gifts where member_id = v_me and event_id = e.id),
     'gifts', case when e.gifts_revealed then
-        (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'title', title, 'hint', hint)), '[]'::jsonb)
+        (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'title', title, 'hint', hint, 'has_photo', photo is not null)), '[]'::jsonb)
          from gifts where event_id = e.id)
       else null end,
     'draws', (select coalesce(jsonb_agg(d order by (d->>'id')::bigint desc), '[]'::jsonb) from (
@@ -318,6 +320,30 @@ begin
   insert into gifts(event_id, member_id, title, hint)
   values (v_event, v_me, trim(p_title), nullif(trim(coalesce(p_hint, '')), ''))
   on conflict (event_id, member_id) do update set title = excluded.title, hint = excluded.hint, updated_at = now();
+end $$;
+
+-- 내 선물에 사진을 붙이거나(p_photo = data URL) 뗀다(p_photo = null)
+create or replace function public.set_gift_photo(p_group uuid, p_photo text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if p_photo is not null then
+    if p_photo !~ '^data:image/(jpeg|png|webp);base64,' then raise exception '사진 형식이 올바르지 않아요'; end if;
+    if length(p_photo) > 700000 then raise exception '사진이 너무 커요'; end if;
+  end if;
+  update gifts set photo = p_photo, updated_at = now() where member_id = v_me and event_id = _event(p_group);
+  if not found then raise exception '선물을 먼저 등록해 주세요'; end if;
+end $$;
+
+-- 사진은 본인 것이거나, 선물이 공개된 뒤에만 읽을 수 있다
+create or replace function public.get_gift_photo(p_group uuid, p_member uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+begin
+  if p_member <> v_me and not (select gifts_revealed from events where id = v_event) then
+    raise exception '아직 공개 전이에요';
+  end if;
+  return (select photo from gifts where event_id = v_event and member_id = p_member);
 end $$;
 
 create or replace function public.add_draw(p_group uuid, p_kind text, p_title text, p_result jsonb) returns void
