@@ -1,140 +1,128 @@
 <script setup>
 import { inject, reactive, ref, computed, watch, onMounted } from 'vue'
-import { showToast } from 'vant'
+import { showToast, showConfirmDialog } from 'vant'
 import { rpc } from '../api.js'
+import { usePoll } from '../store.js'
 import { sfx, buzzPhone } from '../lib/sfx.js'
 import { burst, party } from '../lib/fx.js'
+import { shrinkImage } from '../lib/image.js'
 
 const g = inject('group')
-const form = reactive({ title: g.myGift?.title || '', hint: g.myGift?.hint || '', photo: '' })
-const photoDirty = ref(false), fileInput = ref(null)
-const busy = ref(false), error = ref(''), saved = ref(false)
-const count = computed(() => g.members.filter(m => m.has_gift).length)
-watch(() => g.myGift, v => { if (v && !form.title) { form.title = v.title; form.hint = v.hint || '' } })
+usePoll(() => g.refresh(), 1500)        // 방장이 상자를 열면 바로 보이도록 이 화면에서는 자주 읽는다
 
-// 사진: 폰에서 긴 변 900px 이하의 JPEG로 줄여서 올린다
+const form = reactive({ title: '', hint: '', photo: '' })
+const busy = ref(false), error = ref(''), fileInput = ref(null)
+const mine = computed(() => g.gifts.filter(x => x.mine))
+const closedCount = computed(() => g.gifts.filter(x => !x.opened).length)
+// 상자 번호는 등록 순서를 숨기려고 서버가 섞어 준 순서대로 매긴다
+const boxes = computed(() => g.gifts.map((x, i) => ({ ...x, no: i + 1 })))
+
 async function pickPhoto(ev) {
   const file = ev.target.files?.[0]
   ev.target.value = ''
   if (!file) return
-  try {
-    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file) })
-    const scale = Math.min(1, 900 / Math.max(img.width, img.height))
-    const c = document.createElement('canvas')
-    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale)
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
-    URL.revokeObjectURL(img.src)
-    let url = c.toDataURL('image/jpeg', 0.82)
-    if (url.length > 600000) url = c.toDataURL('image/jpeg', 0.6)
-    if (url.length > 690000) throw new Error('big')
-    form.photo = url; photoDirty.value = true
-  } catch { showToast('이 사진은 쓸 수 없어요. 다른 사진을 골라 주세요.') }
+  try { form.photo = await shrinkImage(file) } catch { showToast('이 사진은 쓸 수 없어요. 다른 사진을 골라 주세요.') }
 }
-function removePhoto() { form.photo = ''; photoDirty.value = true }
+async function add() {
+  error.value = ''; busy.value = true
+  try {
+    await rpc('gift_add', { p_group: g.id, p_title: form.title, p_hint: form.hint, p_photo: form.photo || null })
+    form.title = ''; form.hint = ''; form.photo = ''
+    await g.refresh(); sfx.pop(); showToast('선물을 넣었어요')
+  } catch (e) { error.value = e.message } finally { busy.value = false }
+}
+async function remove(x) {
+  try { await showConfirmDialog({ title: '선물 빼기', message: `"${x.title}"을(를) 뺄까요?`, confirmButtonText: '빼기', cancelButtonText: '취소' }) } catch { return }
+  try { await rpc('gift_delete', { p_gift: x.id }); await g.refresh() } catch (e) { showToast(e.message) }
+}
 
-// 사진은 목록에 실려 오지 않아서, 필요할 때 한 장씩 읽어 둔다
+// 사진은 목록에 실려 오지 않아서 필요할 때 한 장씩 읽어 둔다
 const photos = reactive({})
 async function loadPhoto(id) {
   if (photos[id] === undefined) {
     photos[id] = ''
-    try { photos[id] = (await rpc('get_gift_photo', { p_group: g.id, p_member: id })) || '' } catch { delete photos[id] }
+    try { photos[id] = (await rpc('gift_photo', { p_gift: id })) || '' } catch { delete photos[id] }
   }
   return photos[id]
 }
-const viewer = ref(null)            // 크게 띄운 사진
-onMounted(async () => {
-  if (g.myGift?.has_photo) form.photo = await loadPhoto(g.me.id)
-  for (const x of g.gifts ?? []) if (x.has_photo && opened.has(x.member_id)) loadPhoto(x.member_id)
-})
+const viewer = ref(null)
+const boxEls = {}
+const show = async x => { const src = await loadPhoto(x.id); if (src) viewer.value = { src, title: x.title, name: g.name(x.member_id) } }
 
-// 어떤 상자를 열었는지는 이 폰에서만 기억한다(모임 회차별)
-const openKey = () => `dongbul-opened-${g.event.id}`
-const opened = reactive(new Set((() => { try { return JSON.parse(sessionStorage.getItem(openKey())) || [] } catch { return [] } })()))
-const remember = () => { try { sessionStorage.setItem(openKey(), JSON.stringify([...opened])) } catch {} }
-async function openBox(x, ev) {
-  sfx.open(); buzzPhone(50); burst(ev.currentTarget, 45)
-  opened.add(x.member_id); remember()
-  if (!x.has_photo) return
-  const src = await loadPhoto(x.member_id)
-  if (!src) return
-  // 사진이 있으면 화면 가득 탕 하고 튀어나온다
-  viewer.value = { src, title: x.title, name: g.name(x.member_id) }
-  sfx.bang(); buzzPhone([60, 40, 120]); party()
+// 방장이 누르면 서버에서 열리고, 모두의 폰에서 같은 순간에 상자가 터진다
+async function tapBox(x) {
+  if (!g.me.is_host) return showToast('선물 상자는 방장이 열어요')
+  try { await rpc('gift_open', { p_gift: x.id }); await g.refresh() } catch (e) { showToast(e.message) }
 }
-function openAll() {
-  const rest = g.gifts.filter(x => !opened.has(x.member_id))
-  rest.forEach((x, i) => setTimeout(() => { sfx.pop(); opened.add(x.member_id); remember(); if (x.has_photo) loadPhoto(x.member_id) }, i * 160))
-  setTimeout(() => { sfx.tada(); party() }, rest.length * 160)
-}
-
-async function save() {
-  error.value = ''; busy.value = true
-  try {
-    await rpc('set_gift', { p_group: g.id, p_title: form.title, p_hint: form.hint })
-    if (form.title.trim() && photoDirty.value) {
-      await rpc('set_gift_photo', { p_group: g.id, p_photo: form.photo || null })
-      photos[g.me.id] = form.photo; photoDirty.value = false
-    }
-    if (!form.title.trim()) { form.photo = ''; photoDirty.value = false }
-    await g.refresh()
-    saved.value = true; sfx.pop(); setTimeout(() => (saved.value = false), 2000)
-  } catch (e) { error.value = e.message } finally { busy.value = false }
-}
+let known = null
+watch(() => g.gifts.filter(x => x.opened).map(x => x.id).join(), async () => {
+  const opened = g.gifts.filter(x => x.opened)
+  const fresh = known ? opened.filter(x => !known.has(x.id)) : []
+  known = new Set(opened.map(x => x.id))
+  for (const x of opened) if (x.has_photo) loadPhoto(x.id)
+  for (const x of fresh) {
+    sfx.open(); buzzPhone(50); burst(boxEls[x.id], 45)
+    if (x.has_photo) { const src = await loadPhoto(x.id); if (src) { viewer.value = { src, title: x.title, name: g.name(x.member_id) }; sfx.bang(); buzzPhone([60, 40, 120]); party() } }
+  }
+}, { immediate: true })
+onMounted(() => { for (const x of mine.value) if (x.has_photo) loadPhoto(x.id) })
 </script>
 
 <template>
   <main class="page">
-    <p class="lead" style="margin-top: 0">{{ g.event.gifts_revealed ? '선물이 공개됐어요.' : '가져올 선물을 적어 두세요. 방장이 공개하기 전까지는 나만 볼 수 있어요.' }}</p>
+    <p class="lead" style="margin-top: 0">선물을 넣어 두면 상자로 보여요. 방장이 상자를 누르면 그 선물만 모두에게 공개돼요.</p>
 
-    <h2 class="section-title">내 선물</h2>
-    <form @submit.prevent="save">
+    <h2 class="section-title">선물 넣기</h2>
+    <form @submit.prevent="add">
       <van-cell-group inset>
         <van-field v-model="form.title" label="선물" placeholder="예: 충전식 손난로" maxlength="40" />
-        <van-field v-model="form.hint" label="힌트 (선택)" placeholder="예: 겨울에 주머니에 넣는 것" maxlength="60" />
-        <van-cell title="사진 (선택)" :label="form.photo ? '상자를 열면 사진이 크게 튀어나와요.' : '올리면 상자를 열 때 사진이 튀어나와요.'" center>
+        <van-field v-model="form.hint" label="힌트 (선택)" placeholder="닫힌 상자에 보이는 한 줄" maxlength="60" />
+        <van-cell title="사진 (선택)" label="올리면 상자가 열릴 때 사진이 튀어나와요." center>
           <template #value>
             <div class="row" style="justify-content: flex-end">
-              <img v-if="form.photo" :src="form.photo" alt="내 선물 사진 미리 보기" class="thumb" />
-              <van-button v-if="form.photo" size="small" plain native-type="button" @click="removePhoto">빼기</van-button>
+              <img v-if="form.photo" :src="form.photo" alt="고른 사진 미리 보기" class="thumb" />
+              <van-button v-if="form.photo" size="small" plain native-type="button" @click="form.photo = ''">빼기</van-button>
               <van-button size="small" plain type="primary" icon="photograph" native-type="button" @click="fileInput.click()">{{ form.photo ? '바꾸기' : '사진 고르기' }}</van-button>
             </div>
           </template>
         </van-cell>
       </van-cell-group>
       <input ref="fileInput" type="file" accept="image/*" hidden aria-hidden="true" tabindex="-1" @change="pickPhoto" />
-      <p class="sub" style="margin: 8px 4px 0">선물 칸을 비우고 저장하면 등록이 지워져요.</p>
       <p v-if="error" class="err" role="alert" style="margin: 8px 4px 0">{{ error }}</p>
-      <van-button type="primary" size="large" native-type="submit" :loading="busy" style="margin-top: 14px">{{ saved ? '저장했어요' : g.myGift ? '고쳐서 저장' : '선물 등록' }}</van-button>
+      <van-button type="primary" size="large" native-type="submit" :loading="busy" :disabled="!form.title.trim()" style="margin-top: 14px">선물 넣기</van-button>
     </form>
 
+    <section v-if="mine.length" class="section">
+      <h2 class="section-title">내가 넣은 선물 <span style="font-weight: 400">{{ mine.length }}개</span></h2>
+      <van-cell-group inset>
+        <van-cell v-for="x in mine" :key="x.id" :title="x.title" :label="x.hint" center>
+          <template #value>
+            <van-tag v-if="x.opened" type="success" plain round>열림</van-tag>
+            <van-button v-else size="mini" plain @click="remove(x)">빼기</van-button>
+          </template>
+        </van-cell>
+      </van-cell-group>
+    </section>
+
     <section class="section">
-      <h2 class="section-title">모두의 선물 <span style="font-weight: 400">{{ count }}/{{ g.members.length }}명 등록</span></h2>
-      <template v-if="g.gifts && g.gifts.length">
-        <p class="sub" style="margin: 0 4px 10px">상자를 눌러서 열어 보세요.</p>
-        <div class="gift-grid">
-          <div v-for="(x, i) in g.gifts" :key="x.member_id" class="gift-slot">
-            <div v-if="opened.has(x.member_id)" class="gift-card pop-in" :class="{ 'has-photo': photos[x.member_id] }"
-              :role="photos[x.member_id] ? 'button' : undefined" :tabindex="photos[x.member_id] ? 0 : undefined"
-              @click="photos[x.member_id] && (viewer = { src: photos[x.member_id], title: x.title, name: g.name(x.member_id) })"
-              @keydown.enter="photos[x.member_id] && (viewer = { src: photos[x.member_id], title: x.title, name: g.name(x.member_id) })">
-              <img v-if="photos[x.member_id]" :src="photos[x.member_id]" :alt="`${x.title} 사진`" class="gift-photo" />
-              <strong>{{ x.title }}</strong>
-              <span v-if="x.hint" class="sub" style="font-size: 12.5px">{{ x.hint }}</span>
-              <van-tag type="primary" round style="margin-top: 6px">{{ g.name(x.member_id) }}</van-tag>
-            </div>
-            <button v-else type="button" class="gift-box" :style="{ animationDelay: `${(i % 5) * 0.7}s`, '--hue': `${(i * 47) % 360}deg` }"
-              :aria-label="`${i + 1}번 선물 상자 열기`" @click="openBox(x, $event)">
-              <span class="lid"></span><span class="num">{{ i + 1 }}</span>
-            </button>
+      <h2 class="section-title">선물 상자 <span style="font-weight: 400">{{ g.gifts.length }}개 중 {{ closedCount }}개 남음</span></h2>
+      <p v-if="g.gifts.length" class="sub" style="margin: 0 4px 10px">{{ g.me.is_host ? '상자를 누르면 그 선물이 모두에게 공개돼요.' : '방장이 상자를 열면 여기서 같이 열려요.' }}</p>
+      <div v-if="g.gifts.length" class="gift-grid">
+        <div v-for="(x, i) in boxes" :key="x.id" :ref="el => (boxEls[x.id] = el)" class="gift-slot">
+          <div v-if="x.opened" class="gift-card pop-in" :class="{ 'has-photo': photos[x.id] }"
+            :role="photos[x.id] ? 'button' : undefined" :tabindex="photos[x.id] ? 0 : undefined" @click="photos[x.id] && show(x)" @keydown.enter="photos[x.id] && show(x)">
+            <img v-if="photos[x.id]" :src="photos[x.id]" :alt="`${x.title} 사진`" class="gift-photo" />
+            <strong>{{ x.title }}</strong>
+            <van-tag type="primary" round style="margin-top: 4px">{{ g.name(x.member_id) }}</van-tag>
           </div>
+          <button v-else type="button" class="gift-box" :style="{ animationDelay: `${(i % 5) * 0.7}s`, '--hue': `${(x.id * 47) % 360}deg` }"
+            :aria-label="`${x.no}번 선물 상자${x.hint ? ', 힌트: ' + x.hint : ''}`" @click="tapBox(x)">
+            <span class="lid"></span><span class="num">{{ x.no }}</span>
+            <span v-if="x.hint" class="hint">{{ x.hint }}</span>
+          </button>
         </div>
-        <van-button v-if="opened.size < g.gifts.length" block plain type="primary" style="margin-top: 14px" @click="openAll">모두 열기</van-button>
-      </template>
-      <div v-else-if="g.gifts" class="box"><p class="sub">등록된 선물이 없어요.</p></div>
-      <div v-else class="box">
-        <p>공개 전이에요. 누가 등록했는지만 보여요.</p>
-        <p class="sub" style="margin-top: 6px">{{ g.members.filter(m => m.has_gift).map(m => m.name).join(', ') || '아직 아무도 등록하지 않았어요.' }}</p>
       </div>
+      <div v-else class="box"><p class="sub">아직 들어온 선물이 없어요.</p></div>
     </section>
 
     <van-overlay :show="!!viewer" z-index="3000" @click="viewer = null">
@@ -153,14 +141,14 @@ async function save() {
 .gift-box {
   position: relative; flex: 1; border: 0; border-radius: 14px; cursor: pointer; color: #fff; font-size: 22px; font-weight: 800;
   background: var(--brand); filter: hue-rotate(var(--hue)); animation: wiggle 3.5s ease-in-out infinite; transform-origin: 50% 90%;
-  box-shadow: inset 0 -8px 0 rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 -8px 0 rgba(0, 0, 0, 0.12); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px;
 }
-/* 리본 */
 .gift-box::before, .gift-box::after { content: ''; position: absolute; background: rgba(255, 255, 255, 0.55); }
 .gift-box::before { left: 50%; top: 0; bottom: 0; width: 14px; margin-left: -7px; }
 .gift-box::after { top: 34%; left: 0; right: 0; height: 14px; }
 .gift-box .lid { position: absolute; left: -4px; right: -4px; top: -4px; height: 26%; border-radius: 10px; background: inherit; box-shadow: inset 0 -5px 0 rgba(0, 0, 0, 0.14); }
 .gift-box .num { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: #fff; color: var(--brand); font-size: 16px; }
+.gift-box .hint { position: relative; z-index: 1; max-width: 100%; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.45); font-size: 11.5px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gift-box:active { transform: scale(0.94); }
 .gift-box:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
 .gift-card { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 8px; text-align: center; border-radius: 14px; background: var(--surface); box-shadow: inset 0 0 0 2px var(--brand); font-size: 14.5px; line-height: 1.3; }

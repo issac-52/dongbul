@@ -59,35 +59,39 @@ for (let i = 1; i < names.length; i++) {
 await host.reload(); await host.waitForSelector('.people')
 assert.equal(await host.locator('.person').count(), names.length)
 
-// 3. 선물
+// 3. 선물: 여러 개 넣고, 방장이 상자를 하나씩 열면 모두에게 공개된다
 for (let i = 0; i < 5; i++) {
   const p = pages[i]
   await p.goto(`${BASE}#/g/${gid}/gift`)
   await p.getByPlaceholder('예: 충전식 손난로').fill(`선물${i}`)
   if (i === 0) { await p.locator('input[type=file]').setInputFiles('/tmp/gift.jpg'); await p.locator('.thumb').waitFor() }
-  await p.getByRole('button', { name: '선물 등록' }).click()
-  await p.getByRole('button', { name: /고쳐서 저장|저장했어요/ }).waitFor()
+  await p.getByRole('button', { name: '선물 넣기', exact: true }).click()
+  await p.getByText('내가 넣은 선물').waitFor()
 }
-await pages[5].goto(`${BASE}#/g/${gid}/gift`); await pages[5].getByText('공개 전이에요').waitFor()
-assert.equal(await pages[5].getByText('선물0').count(), 0)
-await host.goto(`${BASE}#/g/${gid}/host`)
-await host.getByRole('switch', { name: '선물 목록 공개' }).click(); await host.getByText('누가 뭘 가져왔는지').waitFor()
-await pages[5].locator('.gift-box').first().waitFor({ timeout: 8000 })
-assert.equal(await pages[5].getByText('선물0').count(), 0)          // 상자를 열기 전에는 내용이 안 보인다
-await pages[5].locator('.gift-box').first().click(); await pages[5].locator('.gift-card').first().waitFor()
-await sleep(700)
-if (await pages[5].locator('.viewer').count()) await pages[5].locator('.viewer').click()
-await sleep(250); await shot(pages[5], '03-gift')
-await pages[5].getByRole('button', { name: '모두 열기' }).click(); await pages[5].getByText('선물0').first().waitFor()
-await pages[5].locator('.gift-card').nth(4).waitFor()
-// 사진을 올린 선물은 카드에 사진이 보이고, 누르면 크게 뜬다
-await pages[5].locator('.gift-photo').waitFor(); assert.equal(await pages[5].locator('.gift-photo').count(), 1)
-await pages[5].locator('.gift-card.has-photo').click(); await pages[5].locator('.viewer img').waitFor()
-const dims = await pages[5].locator('.viewer img').evaluate(i => [i.naturalWidth, i.naturalHeight]); assert.deepEqual(dims, [900, 675])
-await sleep(700); await pages[5].screenshot({ path: `${SHOTS}/03b-gift-photo.png` })
-await pages[5].locator('.viewer').click(); await sleep(200); assert.equal(await pages[5].locator('.viewer').count(), 0)
-// 올린 사람이 다시 들어와도 미리 보기가 남아 있다
-await pages[0].goto(`${BASE}#/g/${gid}/gift`); await pages[0].locator('.thumb').waitFor()
+await pages[1].getByPlaceholder('예: 충전식 손난로').fill('선물1 하나 더'); await pages[1].getByPlaceholder('닫힌 상자에').fill('먹는 것')
+await pages[1].getByRole('button', { name: '선물 넣기', exact: true }).click(); await pages[1].getByText('2개', { exact: true }).waitFor()
+const gp = pages[5]
+await gp.goto(`${BASE}#/g/${gid}/gift`); await gp.locator('.gift-box').nth(5).waitFor()
+assert.equal(await gp.getByText('선물0').count(), 0); assert.equal(await gp.locator('.gift-box .hint', { hasText: '먹는 것' }).count(), 1)
+await gp.locator('.gift-box').first().click(); await gp.getByText('선물 상자는 방장이 열어요').waitFor()
+assert.equal(await gp.locator('.gift-card').count(), 0)
+await host.goto(`${BASE}#/g/${gid}/gift`); await host.locator('.gift-box').nth(5).waitFor()
+await shot(host, '03-gift-closed')
+await host.locator('.gift-box').first().click()
+await gp.locator('.gift-card').first().waitFor({ timeout: 8000 })          // 다른 사람 폰에서도 같이 열린다
+assert.equal(await gp.locator('.gift-box').count(), 5)
+for (let k = 0; k < 5; k++) {
+  if (await host.locator('.viewer').count()) { await host.locator('.viewer').click(); await sleep(200) }
+  await host.locator('.gift-box').first().click(); await sleep(500)
+}
+await gp.locator('.gift-card').nth(5).waitFor({ timeout: 8000 }); await gp.getByText('선물0').first().waitFor()
+await sleep(1200); if (await gp.locator('.viewer').count()) await gp.locator('.viewer').click()
+await gp.locator('.gift-photo').waitFor(); assert.equal(await gp.locator('.gift-photo').count(), 1)
+await sleep(300); await shot(gp, '03-gift')
+await gp.locator('.gift-card.has-photo').click(); await gp.locator('.viewer img').waitFor()
+const dims = await gp.locator('.viewer img').evaluate(i => [i.naturalWidth, i.naturalHeight]); assert.deepEqual(dims, [900, 675])
+await sleep(700); await gp.screenshot({ path: `${SHOTS}/03b-gift-photo.png` })
+await gp.locator('.viewer').click(); await sleep(200); assert.equal(await gp.locator('.viewer').count(), 0)
 
 // 4. 뽑기 (팀 나누기 포함)
 const dp = pages[2]
@@ -107,7 +111,18 @@ await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByText('점수는 방장�
 assert.equal(await np.getByRole('button', { name: /점 주기/ }).count(), 0)
 await host.goto(`${BASE}#/g/${gid}/scores`)
 await host.getByRole('button', { name: /점 주기/ }).click(); await host.getByText('받을 사람을 먼저').waitFor()
-await host.getByRole('button', { name: '1팀 선택' }).click()
+// 팀 짜기와 팀 점수
+await host.getByRole('tab', { name: '팀' }).click()
+await host.getByRole('button', { name: '7명을 2팀으로 무작위로 나누기' }).click()
+await host.getByRole('tab', { name: '팀 (2)' }).waitFor()
+await host.locator('.box').filter({ has: host.locator('input.team-name') }).first().getByRole('button', { name: '1점 주기' }).click(); await host.getByText('1팀 +1점').first().waitFor()
+await host.locator('input.team-name').first().fill('동인천팀'); await host.locator('input.team-name').first().blur()
+await host.getByText('최근 팀 점수').waitFor(); await sleep(600); await shot(host, '05b-teams')
+await np.getByRole('tab', { name: '팀 (2)' }).click(); await np.getByText('동인천팀').first().waitFor({ timeout: 8000 })
+assert.equal(await np.getByRole('button', { name: '1점 주기' }).count(), 0)
+await np.getByRole('tab', { name: '개인' }).click()
+await host.getByRole('tab', { name: '개인' }).click()
+await host.getByRole('button', { name: '동인천팀 선택' }).click()
 const teamSize = await host.locator('.rank-row.on').count(); assert.ok(teamSize === 3 || teamSize === 4)
 await host.locator('.van-stepper__plus').click(); await host.locator('.van-stepper__plus').click()
 await host.getByPlaceholder('예: 퀴즈 3번').fill('볼링 승리')
@@ -168,6 +183,46 @@ await pp.getByRole('button', { name: '마감하고 결과 보기' }).click()
 await pp.getByText('투표 결과').waitFor(); await pp.locator('.box', { hasText: '다음 모임 장소' }).getByText(names[3]).waitFor()
 await shot(pp, '10-poll-results')
 
+// 7-2. 라이어 게임
+await host.goto(`${BASE}#/g/${gid}/games`); await host.getByText('라이어 게임').first().click()
+await host.getByRole('button', { name: '제시어 나누고 시작' }).click()
+for (const p of pages) { if (p !== host) await p.goto(`${BASE}#/g/${gid}/liar`); await p.locator('.role-card').waitFor() }
+let liarCount = 0, word = ''
+for (const p of pages) { const t = await p.locator('.role-card .front').innerText(); if (t.includes('라이어\n') || t.startsWith('라이어')) liarCount++; else word = (await p.locator('.role-card .role-name').innerText()).trim() }
+assert.equal(liarCount, 1); assert.ok(word.length > 0)
+await shot(pages[1], '10b-liar-playing')
+await host.getByRole('button', { name: '설명 끝, 지목 투표 시작' }).click()
+for (const p of pages) { await p.getByText('누가 라이어일까요').waitFor(); await p.locator('.box .opts .opt').first().click(); await p.locator('.opt[aria-pressed=true]').waitFor() }
+await host.getByText('7/7명 투표함').waitFor()
+await host.getByRole('button', { name: '투표 마감하고 결과 열기' }).click()
+for (const p of pages) await p.getByText(`제시어: ${word}`).waitFor({ timeout: 8000 })
+await shot(pages[1], '10c-liar-ended')
+
+// 7-3. 사진 퀴즈: 사회자가 넣고 넘기면 모두의 폰에 뜨고, 끝내면 사라진다
+const mcPage = pages[2], viewerPage = pages[3]
+await host.goto(`${BASE}#/g/${gid}/photo`)
+await host.locator('.opts .opt', { hasText: names[2] }).click()
+await host.getByRole('button', { name: '사진 퀴즈 만들기' }).click()
+await mcPage.goto(`${BASE}#/g/${gid}/photo`); await viewerPage.goto(`${BASE}#/g/${gid}/photo`)
+await viewerPage.getByText('사회자가 사진을 넣고 있어요').waitFor()
+await mcPage.locator('input[type=file]').setInputFiles(['/tmp/q1.jpg', '/tmp/q2.jpg'])
+await mcPage.getByRole('button', { name: '2장으로 시작' }).waitFor({ timeout: 15000 })
+await mcPage.locator('.pq-thumb').nth(1).waitFor(); await mcPage.getByPlaceholder('정답 (선택)').first().fill('유재석'); await mcPage.getByPlaceholder('정답 (선택)').first().blur()
+await sleep(500); await shot(mcPage, '10d-photo-setup')
+await mcPage.getByRole('button', { name: '2장으로 시작' }).click()
+await viewerPage.getByText('사회자가 첫 사진을 띄우길').waitFor()
+await mcPage.getByRole('button', { name: '첫 사진 띄우기' }).click()
+await viewerPage.locator('.stage img').waitFor({ timeout: 8000 }); await viewerPage.getByText('1번째 사진').waitFor()
+const firstSrc = await viewerPage.locator('.stage img').getAttribute('src')
+await sleep(700); await shot(viewerPage, '10e-photo-playing')
+await mcPage.locator('.stage').click()                                   // 사진을 눌러도 다음으로 넘어간다
+await viewerPage.getByText('2번째 사진').waitFor({ timeout: 8000 })
+await viewerPage.waitForFunction(old => document.querySelector('.stage img')?.src !== old, firstSrc)
+assert.equal(await viewerPage.getByRole('button', { name: '다음 사진' }).count(), 0)
+await mcPage.getByRole('button', { name: '게임 끝내기 (사진 전부 삭제)' }).click()
+await mcPage.getByRole('button', { name: '끝내고 지우기' }).click()
+await viewerPage.getByText('방장이 사진 퀴즈를 만들면').waitFor({ timeout: 8000 })
+
 // 8. 마피아 한 판
 for (const p of pages) await p.goto(`${BASE}#/g/${gid}/mafia`)
 await host.getByRole('button', { name: '역할 나누고 시작' }).click()
@@ -224,7 +279,7 @@ await host.getByRole('button', { name: '모임 끝내기' }).click()
 await host.getByRole('button', { name: '끝내기', exact: true }).click()
 await host.getByText('방장인 나만 기록을 고칠 수 있어요').waitFor()
 await np.goto(`${BASE}#/g/${gid}/gift`); await np.getByText('기록만 볼 수 있어요').waitFor()
-await np.getByPlaceholder('예: 충전식 손난로').fill('늦은 선물'); await np.getByRole('button', { name: /고쳐서 저장|선물 등록/ }).click()
+await np.getByPlaceholder('예: 충전식 손난로').fill('늦은 선물'); await np.getByRole('button', { name: '선물 넣기', exact: true }).click()
 await np.getByText('끝난 모임이에요. 방장만 바꿀 수 있어요').waitFor()
 await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByText('최종 순위예요').waitFor()
 assert.equal(await np.getByRole('button', { name: /점 주기/ }).count(), 0)

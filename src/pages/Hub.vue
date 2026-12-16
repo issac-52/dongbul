@@ -6,7 +6,8 @@ import DrawResult from './DrawResult.vue'
 
 const g = inject('group')
 const link = computed(() => `${location.origin}${location.pathname}#/?code=${g.group.code}`)
-const giftDone = computed(() => g.members.filter(m => m.has_gift).length)
+const giftCount = computed(() => g.gifts.length)
+const gameOn = computed(() => mafiaOn.value || g.liarOn || g.photoOn)
 const top = computed(() => g.members.map(m => ({ ...m, total: g.score(m.id) })).filter(m => m.total !== 0).sort((a, b) => b.total - a.total).slice(0, 3))
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 async function share() {
@@ -40,9 +41,9 @@ async function share() {
         <van-grid-item icon="medal-o" text="점수판" :to="`/g/${g.id}/scores`" />
         <van-grid-item icon="bell" text="퀴즈 버저" :to="`/g/${g.id}/buzzer`" :dot="g.buzzerOpen" />
         <van-grid-item icon="bar-chart-o" text="투표" :to="`/g/${g.id}/poll`" :dot="g.pollOpen" />
-        <van-grid-item icon="fire-o" text="마피아" :to="`/g/${g.id}/mafia`" :dot="mafiaOn" />
+        <van-grid-item icon="fire-o" text="게임" :to="`/g/${g.id}/games`" :dot="gameOn" />
         <van-grid-item icon="aim" text="랜덤 뽑기" :to="`/g/${g.id}/draw`" />
-        <van-grid-item icon="gift-o" text="선물" :to="`/g/${g.id}/gift`" :badge="giftDone || ''" />
+        <van-grid-item icon="gift-o" text="선물" :to="`/g/${g.id}/gift`" :badge="giftCount || ''" />
       </van-grid>
     </section>
 
@@ -63,7 +64,7 @@ async function share() {
 
     <section v-if="g.me.is_host" class="section">
       <van-cell-group inset>
-        <van-cell title="방장 도구" label="선물 공개, 점수 권한, 다음 모임 열기" icon="setting-o" is-link :to="`/g/${g.id}/host`" />
+        <van-cell title="방장 도구" label="점수 권한, 멤버 넣기, 모임 끝내기, 다음 모임" icon="setting-o" is-link :to="`/g/${g.id}/host`" />
       </van-cell-group>
     </section>
   </main>

@@ -147,3 +147,8 @@ body.night {
   .pop-in, .bump, .shake, .bar > i, .gift-box, .buzzer.live { animation: none !important; }
   body, #app, .van-nav-bar, .van-tabbar, .box { transition: none; }
 }
+
+/* 사진이 탕 하고 튀어나오는 화면(선물, 사진 퀴즈 공용) */
+@keyframes bang-in { 0% { transform: scale(0.05) rotate(-25deg); opacity: 0; } 55% { transform: scale(1.18) rotate(4deg); opacity: 1; } 75% { transform: scale(0.95) rotate(-2deg); } 100% { transform: scale(1) rotate(0); } }
+.bang-in { animation: bang-in 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+@media (prefers-reduced-motion: reduce) { .bang-in { animation: none; } }

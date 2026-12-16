@@ -36,12 +36,14 @@ create table if not exists public.events (
 );
 
 create table if not exists public.gifts (
+  id bigserial primary key,
   event_id uuid not null references public.events(id) on delete cascade,
   member_id uuid not null references public.members(id) on delete cascade,
   title text not null,
   hint text,
-  updated_at timestamptz not null default now(),
-  primary key (event_id, member_id)
+  photo text,
+  opened_at timestamptz,            -- 방장이 상자를 연 시각. 값이 있으면 모두에게 공개된 선물
+  updated_at timestamptz not null default now()
 );
 
 create table if not exists public.draws (
@@ -138,6 +140,83 @@ alter table public.events add column if not exists ended_at timestamptz;
 -- 선물 사진(선택). 폰에서 줄인 JPEG를 data URL 그대로 넣는다. 목록에는 싣지 않고 열 때만 따로 읽는다.
 alter table public.gifts add column if not exists photo text;
 
+-- 예전 구조(한 사람당 선물 하나)로 만들어진 DB를 새 구조로 바꾼다
+alter table public.gifts add column if not exists opened_at timestamptz;
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'gifts' and column_name = 'id') then
+    alter table public.gifts drop constraint gifts_pkey;
+    alter table public.gifts add column id bigserial primary key;
+  end if;
+end $$;
+drop function if exists public.set_gift(uuid, text, text);
+drop function if exists public.set_gift_photo(uuid, text);
+drop function if exists public.get_gift_photo(uuid, uuid);
+
+create table if not exists public.teams (
+  id bigserial primary key,
+  event_id uuid not null references public.events(id) on delete cascade,
+  name text not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.team_members (
+  team_id bigint not null references public.teams(id) on delete cascade,
+  event_id uuid not null references public.events(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  primary key (event_id, member_id)
+);
+create table if not exists public.team_scores (
+  id bigserial primary key,
+  event_id uuid not null references public.events(id) on delete cascade,
+  team_id bigint not null references public.teams(id) on delete cascade,
+  points int not null,
+  reason text,
+  created_by uuid not null references public.members(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.liar_games (
+  id bigserial primary key,
+  group_id uuid not null references public.groups(id) on delete cascade,
+  status text not null default 'playing',      -- playing | voting | ended
+  category text not null,
+  word text not null,
+  player_ids uuid[] not null,
+  liar_ids uuid[] not null,
+  first_id uuid,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.liar_votes (
+  game_id bigint not null references public.liar_games(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  target uuid not null,
+  primary key (game_id, member_id)
+);
+
+-- 사진 퀴즈: 끝내면 줄째 지워서 사진이 남지 않는다
+create table if not exists public.photo_quiz (
+  id bigserial primary key,
+  group_id uuid not null references public.groups(id) on delete cascade,
+  mc_member_id uuid not null references public.members(id) on delete cascade,
+  status text not null default 'setup',        -- setup | playing
+  current int not null default 0,              -- 지금 보여 주는 사진 번호(0이면 아직 없음)
+  answer_shown boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.photo_quiz_items (
+  id bigserial primary key,
+  quiz_id bigint not null references public.photo_quiz(id) on delete cascade,
+  ord int not null default 0,
+  photo text not null,
+  answer text
+);
+
+alter table public.teams enable row level security;
+alter table public.team_members enable row level security;
+alter table public.team_scores enable row level security;
+alter table public.liar_games enable row level security;
+alter table public.liar_votes enable row level security;
+alter table public.photo_quiz enable row level security;
+alter table public.photo_quiz_items enable row level security;
 alter table public.groups enable row level security;
 alter table public.members enable row level security;
 alter table public.events enable row level security;
@@ -305,7 +384,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['gifts', 'draws', 'score_entries', 'buzzes', 'polls', 'poll_votes', 'mafia_actions'] loop
+  foreach t in array array['gifts', 'draws', 'score_entries', 'team_scores', 'buzzes', 'polls', 'poll_votes', 'mafia_actions'] loop
     execute format('drop trigger if exists block_after_end on public.%I', t);
     execute format('create trigger block_after_end before insert or update or delete on public.%I for each row execute function public._block_after_end()', t);
   end loop;
@@ -335,11 +414,22 @@ begin
         'id', m.id, 'name', m.name,
         'has_gift', exists(select 1 from gifts x where x.member_id = m.id and x.event_id = e.id)
       ) order by m.created_at, m.id), '[]'::jsonb) from members m where m.group_id = p_group),
-    'my_gift', (select jsonb_build_object('title', title, 'hint', hint, 'has_photo', photo is not null) from gifts where member_id = v_me and event_id = e.id),
-    'gifts', case when e.gifts_revealed then
-        (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'title', title, 'hint', hint, 'has_photo', photo is not null)), '[]'::jsonb)
-         from gifts where event_id = e.id)
-      else null end,
+    -- 열리기 전 선물은 힌트만 보인다. 누가 뭘 가져왔는지는 본인만 안다.
+    'gifts', (select coalesce(jsonb_agg(jsonb_build_object(
+        'id', x.id, 'opened', x.opened_at is not null, 'opened_at', x.opened_at, 'mine', x.member_id = v_me, 'hint', x.hint,
+        'member_id', case when x.opened_at is not null or x.member_id = v_me then x.member_id end,
+        'title', case when x.opened_at is not null or x.member_id = v_me then x.title end,
+        'has_photo', x.photo is not null and (x.opened_at is not null or x.member_id = v_me)
+      ) order by md5(x.id::text)), '[]'::jsonb) from gifts x where x.event_id = e.id),
+    'teams', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name,
+        'member_ids', (select coalesce(jsonb_agg(tm.member_id), '[]'::jsonb) from team_members tm where tm.team_id = t.id),
+        'total', (select coalesce(sum(points), 0)::int from team_scores ts where ts.team_id = t.id)
+      ) order by t.id), '[]'::jsonb) from teams t where t.event_id = e.id),
+    'team_log', (select coalesce(jsonb_agg(l order by (l->>'id')::bigint desc), '[]'::jsonb) from (
+        select jsonb_build_object('id', id, 'team_id', team_id, 'points', points, 'reason', reason, 'by', created_by) l
+        from team_scores where event_id = e.id order by id desc limit 6) q),
+    'liar_on', exists(select 1 from liar_games where group_id = p_group and status <> 'ended'),
+    'photo_on', exists(select 1 from photo_quiz where group_id = p_group),
     'draws', (select coalesce(jsonb_agg(d order by (d->>'id')::bigint desc), '[]'::jsonb) from (
         select jsonb_build_object('id', id, 'member_id', member_id, 'kind', kind, 'title', title,
           'result', result, 'created_at', created_at) d
@@ -365,41 +455,61 @@ end $$;
 
 -- ───────────────────────── 선물, 뽑기 ─────────────────────────
 
-create or replace function public.set_gift(p_group uuid, p_title text, p_hint text) returns void
+-- 선물 등록. 한 사람이 여러 개 넣을 수 있다. 사진(data URL)은 선택.
+create or replace function public.gift_add(p_group uuid, p_title text, p_hint text, p_photo text) returns bigint
 language plpgsql security definer set search_path = public as $$
-declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group); v_id bigint;
 begin
-  if length(trim(coalesce(p_title, ''))) = 0 then
-    delete from gifts where member_id = v_me and event_id = v_event;
-    return;
-  end if;
-  insert into gifts(event_id, member_id, title, hint)
-  values (v_event, v_me, trim(p_title), nullif(trim(coalesce(p_hint, '')), ''))
-  on conflict (event_id, member_id) do update set title = excluded.title, hint = excluded.hint, updated_at = now();
-end $$;
-
--- 내 선물에 사진을 붙이거나(p_photo = data URL) 뗀다(p_photo = null)
-create or replace function public.set_gift_photo(p_group uuid, p_photo text) returns void
-language plpgsql security definer set search_path = public as $$
-declare v_me uuid := _me(p_group);
-begin
+  if length(trim(coalesce(p_title, ''))) = 0 then raise exception '선물 이름을 적어 주세요'; end if;
   if p_photo is not null then
     if p_photo !~ '^data:image/(jpeg|png|webp);base64,' then raise exception '사진 형식이 올바르지 않아요'; end if;
     if length(p_photo) > 700000 then raise exception '사진이 너무 커요'; end if;
   end if;
-  update gifts set photo = p_photo, updated_at = now() where member_id = v_me and event_id = _event(p_group);
-  if not found then raise exception '선물을 먼저 등록해 주세요'; end if;
+  if (select count(*) from gifts where event_id = v_event and member_id = v_me) >= 10 then raise exception '선물은 한 사람당 10개까지예요'; end if;
+  insert into gifts(event_id, member_id, title, hint, photo)
+  values (v_event, v_me, left(trim(p_title), 40), nullif(left(trim(coalesce(p_hint, '')), 60), ''), p_photo) returning id into v_id;
+  return v_id;
 end $$;
 
--- 사진은 본인 것이거나, 선물이 공개된 뒤에만 읽을 수 있다
-create or replace function public.get_gift_photo(p_group uuid, p_member uuid) returns text
+-- 내 선물은 열리기 전까지 지울 수 있다. 방장은 언제든 지울 수 있다.
+create or replace function public.gift_delete(p_gift bigint) returns void
 language plpgsql security definer set search_path = public as $$
-declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+declare x gifts%rowtype; v_group uuid; v_me uuid;
 begin
-  if p_member <> v_me and not (select gifts_revealed from events where id = v_event) then
-    raise exception '아직 공개 전이에요';
+  select * into x from gifts where id = p_gift;
+  if not found then raise exception '선물을 찾을 수 없어요'; end if;
+  select group_id into v_group from events where id = x.event_id;
+  v_me := _me(v_group);
+  if not _is_host(v_group, v_me) and (x.member_id <> v_me or x.opened_at is not null) then
+    raise exception '열리기 전의 내 선물만 지울 수 있어요';
   end if;
-  return (select photo from gifts where event_id = v_event and member_id = p_member);
+  delete from gifts where id = p_gift;
+end $$;
+
+-- 방장: 상자 하나를 연다. 그 순간 모두에게 공개된다.
+create or replace function public.gift_open(p_gift bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare x gifts%rowtype; v_group uuid; v_me uuid;
+begin
+  select * into x from gifts where id = p_gift;
+  if not found then raise exception '선물을 찾을 수 없어요'; end if;
+  select group_id into v_group from events where id = x.event_id;
+  v_me := _me(v_group);
+  if not _is_host(v_group, v_me) then raise exception '선물 상자는 방장이 열어요'; end if;
+  update gifts set opened_at = now() where id = p_gift and opened_at is null;
+end $$;
+
+-- 사진은 내 선물이거나, 이미 열린 선물일 때만 읽을 수 있다
+create or replace function public.gift_photo(p_gift bigint) returns text
+language plpgsql security definer set search_path = public as $$
+declare x gifts%rowtype; v_group uuid; v_me uuid;
+begin
+  select * into x from gifts where id = p_gift;
+  if not found then return null; end if;
+  select group_id into v_group from events where id = x.event_id;
+  v_me := _me(v_group);
+  if x.member_id <> v_me and x.opened_at is null then raise exception '아직 열리지 않은 선물이에요'; end if;
+  return x.photo;
 end $$;
 
 create or replace function public.add_draw(p_group uuid, p_kind text, p_title text, p_result jsonb) returns void
@@ -592,6 +702,236 @@ begin
     'me', v_me,
     'polls', (select coalesce(jsonb_agg(_poll_json(p, v_me) order by p.id desc), '[]'::jsonb)
               from polls p where p.id in (select id from polls where event_id = v_event order by id desc limit 8)));
+end $$;
+
+-- ───────────────────────── 팀 ─────────────────────────
+
+-- 방장: 팀을 새로 짠다. p_teams = [{"name": "1팀", "member_ids": ["...", ...]}, ...]. 기존 팀과 팀 점수는 지워진다.
+create or replace function public.teams_set(p_group uuid, p_teams jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group); t jsonb; v_team bigint; i int := 0;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 팀을 짤 수 있어요'; end if;
+  delete from teams where event_id = v_event;
+  for t in select * from jsonb_array_elements(coalesce(p_teams, '[]'::jsonb)) loop
+    i := i + 1;
+    insert into teams(event_id, name) values (v_event, coalesce(nullif(left(trim(t->>'name'), 12), ''), i || '팀')) returning id into v_team;
+    insert into team_members(team_id, event_id, member_id)
+    select v_team, v_event, m.id from members m
+    where m.group_id = p_group and m.id in (select x::uuid from jsonb_array_elements_text(t->'member_ids') x)
+    on conflict (event_id, member_id) do nothing;
+  end loop;
+end $$;
+
+create or replace function public.team_rename(p_group uuid, p_team bigint, p_name text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if length(trim(coalesce(p_name, ''))) = 0 then raise exception '팀 이름을 적어 주세요'; end if;
+  update teams set name = left(trim(p_name), 12) where id = p_team and event_id = _event(p_group);
+end $$;
+
+-- 팀 점수. 음수면 감점. 방장이거나 "누구나 점수 주기"가 켜져 있을 때.
+create or replace function public.team_add_score(p_group uuid, p_team bigint, p_points int, p_reason text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+begin
+  if not _is_host(p_group, v_me) and not (select scores_open from events where id = v_event) then
+    raise exception '지금은 방장만 점수를 줄 수 있어요';
+  end if;
+  if p_points is null or p_points = 0 or abs(p_points) > 1000 then raise exception '점수는 0이 아닌 값으로, 1000 이하여야 해요'; end if;
+  if not exists(select 1 from teams where id = p_team and event_id = v_event) then raise exception '팀을 찾을 수 없어요'; end if;
+  insert into team_scores(event_id, team_id, points, reason, created_by)
+  values (v_event, p_team, p_points, nullif(left(trim(coalesce(p_reason, '')), 40), ''), v_me);
+end $$;
+
+create or replace function public.team_undo_score(p_group uuid, p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  delete from team_scores where id = p_id and event_id = _event(p_group) and (_is_host(p_group, v_me) or created_by = v_me);
+  if not found then raise exception '되돌릴 수 없는 점수예요'; end if;
+end $$;
+
+-- ───────────────────────── 라이어 게임 ─────────────────────────
+
+-- 방장: 제시어와 인원을 정해 시작한다. 라이어는 서버가 무작위로 뽑는다.
+create or replace function public.liar_start(p_group uuid, p_members uuid[], p_category text, p_word text, p_liars int) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); ids uuid[]; n int; v_id bigint;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 시작할 수 있어요'; end if;
+  if length(trim(coalesce(p_word, ''))) = 0 then raise exception '제시어가 비어 있어요'; end if;
+  select array_agg(id order by random()) into ids from members where group_id = p_group and id = any(p_members);
+  n := coalesce(array_length(ids, 1), 0);
+  if n < 3 then raise exception '3명 이상이어야 해요'; end if;
+  if p_liars < 1 or p_liars * 2 >= n then raise exception '라이어 수가 너무 많거나 적어요'; end if;
+  update liar_games set status = 'ended' where group_id = p_group and status <> 'ended';
+  insert into liar_games(group_id, category, word, player_ids, liar_ids, first_id)
+  values (p_group, left(trim(coalesce(p_category, '')), 20), left(trim(p_word), 30), ids, ids[1:p_liars], ids[1 + floor(random() * n)::int])
+  returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.liar_vote(p_game bigint, p_target uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare g liar_games%rowtype; v_me uuid;
+begin
+  select * into g from liar_games where id = p_game;
+  if not found then raise exception '게임을 찾을 수 없어요'; end if;
+  v_me := _me(g.group_id);
+  if g.status <> 'voting' then raise exception '지금은 투표 시간이 아니에요'; end if;
+  if not (v_me = any(g.player_ids)) then raise exception '이번 판에 참가하지 않았어요'; end if;
+  if not (p_target = any(g.player_ids)) or p_target = v_me then raise exception '다른 참가자 중에서 골라 주세요'; end if;
+  insert into liar_votes(game_id, member_id, target) values (p_game, v_me, p_target)
+  on conflict (game_id, member_id) do update set target = excluded.target;
+end $$;
+
+-- 방장: 다음 단계로. playing → voting → ended
+create or replace function public.liar_advance(p_game bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare g liar_games%rowtype; v_me uuid;
+begin
+  select * into g from liar_games where id = p_game;
+  if not found then raise exception '게임을 찾을 수 없어요'; end if;
+  v_me := _me(g.group_id);
+  if not _is_host(g.group_id, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  update liar_games set status = case status when 'playing' then 'voting' else 'ended' end where id = p_game and status <> 'ended';
+end $$;
+
+-- 제시어는 라이어가 아닌 참가자에게만, 라이어가 누구인지는 끝난 뒤에만 내려간다
+create or replace function public.liar_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); g liar_games%rowtype; v_in boolean; v_liar boolean;
+begin
+  select * into g from liar_games where group_id = p_group order by id desc limit 1;
+  if not found then return jsonb_build_object('game', null, 'is_host', _is_host(p_group, v_me)); end if;
+  v_in := v_me = any(g.player_ids); v_liar := v_me = any(g.liar_ids);
+  return jsonb_build_object(
+    'is_host', _is_host(p_group, v_me),
+    'game', jsonb_build_object('id', g.id, 'status', g.status, 'category', g.category, 'player_ids', to_jsonb(g.player_ids),
+      'first_id', g.first_id, 'liar_count', array_length(g.liar_ids, 1),
+      'voted', (select count(*) from liar_votes where game_id = g.id),
+      'word', case when g.status = 'ended' then g.word end,
+      'liar_ids', case when g.status = 'ended' then to_jsonb(g.liar_ids) end,
+      'tally', case when g.status = 'ended' then
+          (select coalesce(jsonb_agg(jsonb_build_object('target', target, 'count', c) order by c desc), '[]'::jsonb)
+           from (select target, count(*) c from liar_votes where game_id = g.id group by target) t) end),
+    'me', jsonb_build_object('id', v_me, 'in_game', v_in, 'is_liar', v_in and v_liar,
+      'word', case when v_in and not v_liar then g.word end,
+      'vote', (select target from liar_votes where game_id = g.id and member_id = v_me)));
+end $$;
+
+-- ───────────────────────── 사진 퀴즈 ─────────────────────────
+
+create or replace function public._pq_can(q photo_quiz, p_me uuid) returns boolean
+language sql security definer set search_path = public as $$
+  select q.mc_member_id = p_me or _is_host(q.group_id, p_me)
+$$;
+
+-- 방장: 사진 퀴즈를 만들고 사회자를 정한다(자기 자신도 가능). 진행 중이던 퀴즈와 사진은 지워진다.
+create or replace function public.pq_create(p_group uuid, p_mc uuid) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_id bigint;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 만들 수 있어요'; end if;
+  if not exists(select 1 from members where id = p_mc and group_id = p_group) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
+  delete from photo_quiz where group_id = p_group;
+  insert into photo_quiz(group_id, mc_member_id) values (p_group, p_mc) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.pq_add(p_quiz bigint, p_photo text, p_answer text) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare q photo_quiz%rowtype; v_me uuid; v_id bigint;
+begin
+  select * into q from photo_quiz where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _pq_can(q, v_me) then raise exception '사회자만 사진을 넣을 수 있어요'; end if;
+  if q.status <> 'setup' then raise exception '시작한 뒤에는 사진을 넣을 수 없어요'; end if;
+  if p_photo !~ '^data:image/(jpeg|png|webp);base64,' then raise exception '사진 형식이 올바르지 않아요'; end if;
+  if length(p_photo) > 700000 then raise exception '사진이 너무 커요'; end if;
+  if (select count(*) from photo_quiz_items where quiz_id = p_quiz) >= 60 then raise exception '사진은 60장까지예요'; end if;
+  insert into photo_quiz_items(quiz_id, photo, answer, ord)
+  values (p_quiz, p_photo, nullif(left(trim(coalesce(p_answer, '')), 30), ''),
+    (select coalesce(max(ord), 0) + 1 from photo_quiz_items where quiz_id = p_quiz)) returning id into v_id;
+  return v_id;
+end $$;
+
+-- 사회자: 사진 한 장의 정답을 고치거나(p_answer), 사진을 뺀다(p_remove = true)
+create or replace function public.pq_edit(p_item bigint, p_answer text, p_remove boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare q photo_quiz%rowtype; v_me uuid;
+begin
+  select pq.* into q from photo_quiz pq join photo_quiz_items i on i.quiz_id = pq.id where i.id = p_item;
+  if not found then raise exception '사진을 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _pq_can(q, v_me) then raise exception '사회자만 할 수 있어요'; end if;
+  if coalesce(p_remove, false) then
+    if q.status <> 'setup' then raise exception '시작한 뒤에는 뺄 수 없어요'; end if;
+    delete from photo_quiz_items where id = p_item;
+  else
+    update photo_quiz_items set answer = nullif(left(trim(coalesce(p_answer, '')), 30), '') where id = p_item;
+  end if;
+end $$;
+
+-- 사회자: 진행. p_action = start(순서를 섞고 시작) | next | prev | answer(정답 보이기/숨기기) | end(끝내고 사진 전부 삭제)
+create or replace function public.pq_control(p_quiz bigint, p_action text) returns void
+language plpgsql security definer set search_path = public as $$
+declare q photo_quiz%rowtype; v_me uuid; n int;
+begin
+  select * into q from photo_quiz where id = p_quiz for update;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _pq_can(q, v_me) then raise exception '사회자만 진행할 수 있어요'; end if;
+  select count(*) into n from photo_quiz_items where quiz_id = p_quiz;
+  if p_action = 'start' then
+    if n = 0 then raise exception '사진을 먼저 넣어 주세요'; end if;
+    update photo_quiz_items i set ord = r.rn from (select id, row_number() over (order by random()) rn from photo_quiz_items where quiz_id = p_quiz) r where i.id = r.id;
+    update photo_quiz set status = 'playing', current = 0, answer_shown = false where id = p_quiz;
+  elsif p_action = 'next' then
+    update photo_quiz set current = least(current + 1, n), answer_shown = false where id = p_quiz and status = 'playing';
+  elsif p_action = 'prev' then
+    update photo_quiz set current = greatest(current - 1, 0), answer_shown = false where id = p_quiz and status = 'playing';
+  elsif p_action = 'answer' then
+    update photo_quiz set answer_shown = not answer_shown where id = p_quiz and status = 'playing';
+  elsif p_action = 'end' then
+    delete from photo_quiz where id = p_quiz;
+  else raise exception '알 수 없는 동작이에요';
+  end if;
+end $$;
+
+create or replace function public.pq_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); q photo_quiz%rowtype; v_can boolean; cur photo_quiz_items%rowtype;
+begin
+  select * into q from photo_quiz where group_id = p_group order by id desc limit 1;
+  if not found then return jsonb_build_object('quiz', null, 'is_host', _is_host(p_group, v_me)); end if;
+  v_can := _pq_can(q, v_me);
+  select * into cur from photo_quiz_items where quiz_id = q.id and ord = q.current and q.status = 'playing';
+  return jsonb_build_object(
+    'is_host', _is_host(p_group, v_me), 'can_control', v_can,
+    'quiz', jsonb_build_object('id', q.id, 'status', q.status, 'mc', q.mc_member_id, 'current', q.current, 'answer_shown', q.answer_shown,
+      'total', (select count(*) from photo_quiz_items where quiz_id = q.id)),
+    'item', case when cur.id is not null then jsonb_build_object('id', cur.id,
+      'answer', case when q.answer_shown or v_can then cur.answer end) end,
+    'items', case when v_can and q.status = 'setup' then
+        (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'answer', answer) order by ord, id), '[]'::jsonb) from photo_quiz_items where quiz_id = q.id) end);
+end $$;
+
+-- 사진은 사회자이거나, 이미 화면에 나온 사진일 때만 읽을 수 있다
+create or replace function public.pq_photo(p_item bigint) returns text
+language plpgsql security definer set search_path = public as $$
+declare q photo_quiz%rowtype; i photo_quiz_items%rowtype; v_me uuid;
+begin
+  select * into i from photo_quiz_items where id = p_item;
+  if not found then return null; end if;
+  select * into q from photo_quiz where id = i.quiz_id;
+  v_me := _me(q.group_id);
+  if not _pq_can(q, v_me) and not (q.status = 'playing' and i.ord <= q.current) then raise exception '아직 나오지 않은 사진이에요'; end if;
+  return i.photo;
 end $$;
 
 -- ───────────────────────── 마피아 ─────────────────────────
@@ -840,6 +1180,7 @@ revoke execute on function public._me(uuid) from public, anon, authenticated;
 revoke execute on function public._is_host(uuid, uuid) from public, anon, authenticated;
 revoke execute on function public._event(uuid) from public, anon, authenticated;
 revoke execute on function public._block_after_end() from public, anon, authenticated;
+revoke execute on function public._pq_can(public.photo_quiz, uuid) from public, anon, authenticated;
 revoke execute on function public._poll_json(public.polls, uuid) from public, anon, authenticated;
 revoke execute on function public._mafia_winner(uuid) from public, anon, authenticated;
 revoke execute on function public._mafia_resolve(uuid) from public, anon, authenticated;

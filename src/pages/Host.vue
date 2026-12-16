@@ -43,9 +43,6 @@ async function openNext() {
       <p v-if="error" class="err" role="alert" style="margin-bottom: 12px">{{ error }}</p>
 
       <van-cell-group inset>
-        <van-cell title="선물 목록 공개" :label="g.event.gifts_revealed ? '누가 뭘 가져왔는지 모두에게 보여요.' : '지금은 각자 자기 것만 보여요.'" center>
-          <template #value><van-switch :model-value="g.event.gifts_revealed" :disabled="busy" aria-label="선물 목록 공개" @update:model-value="v => flag('gifts', v)" /></template>
-        </van-cell>
         <van-cell title="누구나 점수 주기" :label="g.event.scores_open ? '모든 멤버가 점수를 주고 뺄 수 있어요.' : '지금은 방장만 점수를 줄 수 있어요.'" center>
           <template #value><van-switch :model-value="g.event.scores_open" :disabled="busy" aria-label="누구나 점수 주기" @update:model-value="v => flag('scores_open', v)" /></template>
         </van-cell>

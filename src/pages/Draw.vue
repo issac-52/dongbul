@@ -65,6 +65,9 @@ async function draw() {
   const title = opt.title.trim() || kinds.find(k => k.id === kind.value).label
   try {
     await rpc('add_draw', { p_group: g.id, p_kind: kind.value, p_title: title, p_result: result })
+    if (kind.value === 'teams' && g.me.is_host) {
+      await rpc('teams_set', { p_group: g.id, p_teams: result.team_ids.map((ids, i) => ({ name: `${i + 1}팀`, member_ids: ids })) })
+    }
     last.value = { title, result }
     sfx.tada(); buzzPhone(80)
     nextTick(() => burst(resultBox.value, 60))
@@ -92,6 +95,7 @@ async function draw() {
       <van-field v-if="kind === 'items'" v-model="opt.items" label="항목" type="textarea" rows="4" autosize placeholder="한 줄에 하나씩&#10;치킨&#10;피자&#10;족발" />
     </van-cell-group>
 
+    <p v-if="kind === 'teams'" class="sub" style="margin: 10px 4px 0">{{ g.me.is_host ? '방장이 뽑으면 이 팀이 그대로 저장돼서 점수판의 팀 점수에 쓰여요. 기존 팀 점수는 지워져요.' : '방장이 뽑아야 팀으로 저장돼요. 내가 뽑으면 결과만 보여요.' }}</p>
     <div v-if="usesMembers" class="box" style="margin-top: 12px">
       <p class="sub" style="margin-bottom: 8px">{{ kind === 'gift' ? '선물을 등록한 사람끼리 섞어요. 뺄 사람은 눌러서 끄기' : '참여할 사람 (눌러서 빼기)' }}</p>
       <div class="opts two">

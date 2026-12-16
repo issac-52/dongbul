@@ -1,0 +1,23 @@
+<script setup>
+import { inject, computed } from 'vue'
+const g = inject('group')
+const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
+</script>
+
+<template>
+  <main class="page">
+    <h1 class="page-title">게임</h1>
+    <p class="lead">방장이 시작하면 각자 폰에 자기 화면이 떠요.</p>
+    <van-cell-group inset>
+      <van-cell title="마피아" label="사회자 없이 밤, 낮, 투표가 자동으로 넘어가요." icon="fire-o" is-link :to="`/g/${g.id}/mafia`" center>
+        <template #value><van-tag v-if="mafiaOn" type="danger" round>진행 중</van-tag></template>
+      </van-cell>
+      <van-cell title="라이어 게임" label="한 명만 제시어를 몰라요. 말로 설명하고 라이어를 찾아요." icon="question-o" is-link :to="`/g/${g.id}/liar`" center>
+        <template #value><van-tag v-if="g.liarOn" type="danger" round>진행 중</van-tag></template>
+      </van-cell>
+      <van-cell title="사진 퀴즈" label="사회자가 넣은 인물·캐릭터 사진이 한 장씩 떠요. 돌아가며 맞혀요." icon="photo-o" is-link :to="`/g/${g.id}/photo`" center>
+        <template #value><van-tag v-if="g.photoOn" type="danger" round>열림</van-tag></template>
+      </van-cell>
+    </van-cell-group>
+  </main>
+</template>

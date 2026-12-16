@@ -17,13 +17,15 @@ usePoll(async () => {
 }, 4000)
 
 const base = computed(() => `/g/${props.id}`)
-const TITLES = { scores: '점수판', buzzer: '퀴즈 버저', poll: '투표', gift: '선물', draw: '랜덤 뽑기', mafia: '마피아', host: '방장 도구' }
+const TITLES = { scores: '점수판', buzzer: '퀴즈 버저', poll: '투표', gift: '선물', draw: '랜덤 뽑기', games: '게임', mafia: '마피아', liar: '라이어 게임', photo: '사진 퀴즈', host: '방장 도구' }
+const GAMES = ['mafia', 'liar', 'photo']
 const sub = computed(() => route.path.slice(base.value.length).replace(/^\//, ''))
 const title = computed(() => TITLES[sub.value] || store.group?.name || '')
 // 아래 탭에 없는 화면에서는 뒤로 가기가 홈으로 간다
-const deep = computed(() => ['poll', 'gift', 'host'].includes(sub.value))
+const deep = computed(() => ['poll', 'gift', 'host', ...GAMES].includes(sub.value))
 const notMember = computed(() => !store.loaded && /멤버가 아니/.test(store.error))
-const back = () => router.push(deep.value ? base.value : '/')
+const back = () => router.push(GAMES.includes(sub.value) ? `${base.value}/games` : deep.value ? base.value : '/')
+const mafiaOn = computed(() => !!store.mafia && store.mafia.status !== 'ended')
 
 onMounted(() => document.addEventListener('pointerdown', unlock, { passive: true }))
 onUnmounted(() => document.removeEventListener('pointerdown', unlock))
@@ -43,7 +45,9 @@ watch(() => store.draws[0]?.id, (v, old) => {
 watch(() => store.event?.ended_at, (v, old) => {
   if (v && !old && seen) { sfx.tada(); party(); showNotify({ type: 'primary', message: `${josa(store.event.name, '이/가')} 끝났어요. 눌러서 최종 순위 보기`, duration: 5000, onClick: () => router.push(`${base.value}/scores`) }) }
 })
-watch(() => store.event?.gifts_revealed, (v, old) => { if (v && old === false) announce('선물이 공개됐어요. 눌러서 열어 보기', 'gift', 'tada') })
+watch(() => store.gifts.filter(x => x.opened).length, (v, old) => { if (seen && v > old) announce('선물 상자가 열렸어요. 눌러서 보기', 'gift', 'open') })
+watch(() => store.liarOn, (v, old) => { if (v && old === false && seen) announce('라이어 게임이 시작됐어요. 눌러서 이동', 'liar') })
+watch(() => store.photoOn, (v, old) => { if (v && old === false && seen) announce('사진 퀴즈가 열렸어요. 눌러서 이동', 'photo') })
 let seen = false
 watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
 </script>
@@ -78,7 +82,7 @@ watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
       <van-tabbar-item :to="base" icon="wap-home-o" replace>홈</van-tabbar-item>
       <van-tabbar-item :to="`${base}/scores`" icon="medal-o" replace>점수</van-tabbar-item>
       <van-tabbar-item :to="`${base}/buzzer`" icon="bell" replace :dot="store.buzzerOpen">버저</van-tabbar-item>
-      <van-tabbar-item :to="`${base}/mafia`" icon="fire-o" replace :dot="!!store.mafia && store.mafia.status !== 'ended'">마피아</van-tabbar-item>
+      <van-tabbar-item :to="`${base}/games`" icon="fire-o" replace :dot="mafiaOn || store.liarOn || store.photoOn">게임</van-tabbar-item>
       <van-tabbar-item :to="`${base}/draw`" icon="aim" replace>뽑기</van-tabbar-item>
     </van-tabbar>
   </div>
