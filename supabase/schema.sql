@@ -133,6 +133,8 @@ create table if not exists public.mafia_actions (
 -- 정답자 기록(정답 연출용). 이전 버전에서 올라온 테이블에도 추가되도록 따로 둔다.
 alter table public.buzzer_rounds add column if not exists winner uuid references public.members(id) on delete set null;
 alter table public.buzzer_rounds add column if not exists win_points int;
+-- 모임 끝내기: 끝난 시각. 값이 있으면 방장 말고는 아무것도 바꿀 수 없다.
+alter table public.events add column if not exists ended_at timestamptz;
 -- 선물 사진(선택). 폰에서 줄인 JPEG를 data URL 그대로 넣는다. 목록에는 싣지 않고 열 때만 따로 읽는다.
 alter table public.gifts add column if not exists photo text;
 
@@ -237,7 +239,7 @@ begin
     continue when exists(select 1 from members where group_id = p_group and name = v_name);
     if (select count(*) from members where group_id = p_group) >= 30 then raise exception '모임 정원이 찼어요'; end if;
     -- 적은 순서대로 보이도록 시각을 한 명씩 다르게 남긴다
-    insert into members(group_id, user_id, name, pin, created_at) values (p_group, gen_random_uuid(), v_name, p_pin, clock_timestamp());
+    insert into members(group_id, user_id, name, pin, created_at) values (p_group, gen_random_uuid(), v_name, p_pin, clock_timestamp() + n * interval '1 millisecond');
     n := n + 1;
   end loop;
   return n;
@@ -253,6 +255,60 @@ begin
   insert into events(group_id, name) values (p_group, trim(p_name)) returning id into v_event;
   update groups set current_event_id = v_event where id = p_group;
   return v_event;
+end $$;
+
+-- 방장: 모임을 끝낸다. 열려 있던 버저와 투표를 닫고, 진행 중인 마피아를 중단한다.
+create or replace function public.end_event(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  update buzzer_rounds set status = 'closed' where event_id = v_event and status = 'open';
+  update polls set status = 'closed' where event_id = v_event and status = 'open';
+  update mafia_games set status = 'ended', winner = coalesce(winner, 'aborted'), phase_ends_at = null
+    where group_id = p_group and status <> 'ended';
+  update events set ended_at = now() where id = v_event and ended_at is null;
+end $$;
+
+-- 방장: 실수로 끝냈을 때 다시 연다
+create or replace function public.reopen_event(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  update events set ended_at = null where id = _event(p_group);
+end $$;
+
+-- 끝난 모임의 기록은 방장만 바꿀 수 있다. 함수마다 검사하지 않고 테이블에서 한 번에 막는다.
+create or replace function public._block_after_end() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare j jsonb; v_event uuid; v_group uuid; v_ended timestamptz;
+begin
+  if tg_op = 'DELETE' then j := to_jsonb(old) - 'photo'; else j := to_jsonb(new) - 'photo'; end if;
+  if auth.uid() is null then                      -- 앱이 아닌 관리 작업(SQL 편집기, 연쇄 삭제)은 막지 않는다
+    if tg_op = 'DELETE' then return old; else return new; end if;
+  end if;
+  v_event := (j->>'event_id')::uuid;
+  if v_event is null and j ? 'round_id' then select event_id into v_event from buzzer_rounds where id = (j->>'round_id')::bigint;
+  elsif v_event is null and j ? 'poll_id' then select event_id into v_event from polls where id = (j->>'poll_id')::bigint;
+  elsif v_event is null and j ? 'game_id' then
+    select g.current_event_id into v_event from mafia_games mg join groups g on g.id = mg.group_id where mg.id = (j->>'game_id')::uuid;
+  end if;
+  select ended_at, group_id into v_ended, v_group from events where id = v_event;
+  if v_ended is not null and not exists(
+      select 1 from groups g join members m on m.id = g.host_member_id where g.id = v_group and m.user_id = auth.uid()) then
+    raise exception '끝난 모임이에요. 방장만 바꿀 수 있어요';
+  end if;
+  if tg_op = 'DELETE' then return old; else return new; end if;
+end $$;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['gifts', 'draws', 'score_entries', 'buzzes', 'polls', 'poll_votes', 'mafia_actions'] loop
+    execute format('drop trigger if exists block_after_end on public.%I', t);
+    execute format('create trigger block_after_end before insert or update or delete on public.%I for each row execute function public._block_after_end()', t);
+  end loop;
 end $$;
 
 create or replace function public.set_event_flag(p_group uuid, p_what text, p_value boolean) returns void
@@ -273,7 +329,7 @@ begin
   select * into e from events where id = g.current_event_id;
   select jsonb_build_object(
     'group', jsonb_build_object('id', g.id, 'name', g.name, 'code', g.code, 'host_member_id', g.host_member_id),
-    'event', jsonb_build_object('id', e.id, 'name', e.name, 'gifts_revealed', e.gifts_revealed, 'scores_open', e.scores_open),
+    'event', jsonb_build_object('id', e.id, 'name', e.name, 'gifts_revealed', e.gifts_revealed, 'scores_open', e.scores_open, 'ended_at', e.ended_at),
     'me', (select jsonb_build_object('id', id, 'name', name, 'is_host', id = g.host_member_id) from members where id = v_me),
     'members', (select coalesce(jsonb_agg(jsonb_build_object(
         'id', m.id, 'name', m.name,
@@ -783,6 +839,7 @@ end $$;
 revoke execute on function public._me(uuid) from public, anon, authenticated;
 revoke execute on function public._is_host(uuid, uuid) from public, anon, authenticated;
 revoke execute on function public._event(uuid) from public, anon, authenticated;
+revoke execute on function public._block_after_end() from public, anon, authenticated;
 revoke execute on function public._poll_json(public.polls, uuid) from public, anon, authenticated;
 revoke execute on function public._mafia_winner(uuid) from public, anon, authenticated;
 revoke execute on function public._mafia_resolve(uuid) from public, anon, authenticated;

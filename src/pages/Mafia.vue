@@ -46,6 +46,16 @@ const remain = computed(() => {
 })
 const mmss = n => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
 const events = computed(() => [...(game.value?.events ?? [])].reverse())
+// 마피아끼리는 밤에 누가 누구를 골랐는지 실시간으로 본다(동률이면 무작위로 정해진다)
+const isMafiaNight = computed(() => me.value?.role === 'mafia' && me.value.alive && game.value?.status === 'night')
+const mafiaVotes = computed(() => {
+  const by = {}
+  for (const x of s.value?.mafia_picks ?? []) if (x.target) (by[x.target] ||= []).push(x.actor === me.value.id ? '나' : nameOf(x.actor))
+  return by
+})
+const mafiaAlive = computed(() => players.value.filter(p => p.role === 'mafia' && p.alive).length)
+const mafiaTally = computed(() => Object.entries(mafiaVotes.value).map(([id, who]) => ({ name: nameOf(id), who })).sort((a, b) => b.who.length - a.who.length))
+
 // 역할이 드러나는 정보는 전부 카드 앞면(누르고 있을 때만 보임)에 넣는다
 const secrets = computed(() => {
   const out = []
@@ -167,9 +177,13 @@ async function abort() {
           <h2>{{ game.status === 'vote' ? '처형할 사람' : '한 명 고르기' }}</h2>
           <p v-if="game.status === 'night'" class="sub">고른 사람에게 무슨 일이 생기는지는 역할 카드에 적혀 있어요.</p>
           <div class="opts two">
-            <button v-for="p in targets" :key="p.id" type="button" class="opt" :aria-pressed="pick === p.id" @click="pick = p.id">{{ p.name }}</button>
+            <button v-for="p in targets" :key="p.id" type="button" class="opt" :aria-pressed="pick === p.id" @click="pick = p.id">
+              {{ p.name }}
+              <van-tag v-if="isMafiaNight && mafiaVotes[p.id]" type="danger" round style="margin-left: 4px">{{ mafiaVotes[p.id].join(', ') }}</van-tag>
+            </button>
             <button v-if="game.status === 'vote'" type="button" class="opt" :aria-pressed="pick === null" @click="pick = null">기권</button>
           </div>
+          <p v-if="isMafiaNight && mafiaAlive > 1" class="sub mafia-votes">마피아 {{ mafiaAlive }}명 중 {{ (s.mafia_picks || []).length }}명이 골랐어요. 표가 갈리면 많은 쪽, 같으면 무작위로 정해져요.</p>
           <p v-if="error" class="err" role="alert">{{ error }}</p>
           <van-button type="primary" size="large" :loading="busy" :disabled="pick === undefined" @click="act">이 선택으로 확정</van-button>
         </div>
@@ -177,6 +191,10 @@ async function abort() {
           <h2>선택 완료</h2>
           <p>{{ me.action.target ? `${josa(nameOf(me.action.target), '을/를')} 골랐어요.` : '기권했어요.' }}</p>
           <p v-if="game.status === 'night'" class="sub">결과가 있는 역할이면 역할 카드에 나와요.</p>
+          <div v-if="isMafiaNight && mafiaTally.length" class="mafia-votes">
+            <p class="sub" style="margin-bottom: 4px">마피아 투표 현황</p>
+            <p v-for="t in mafiaTally" :key="t.name" style="font-size: 14.5px"><strong>{{ t.name }}</strong> <van-tag type="danger" round>{{ t.who.join(', ') }}</van-tag></p>
+          </div>
           <p class="sub">다른 사람을 기다리는 중 ({{ actedCount }}/{{ alive.length }})</p>
           <van-button size="small" plain @click="editing = true; pick = me.action.target">다시 고르기</van-button>
         </div>

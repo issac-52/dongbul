@@ -18,6 +18,13 @@ async function run(fn) {
   try { await fn(); await g.refresh() } catch (e) { error.value = e.message } finally { busy.value = false }
 }
 const flag = (what, value) => run(() => rpc('set_event_flag', { p_group: g.id, p_what: what, p_value: value }))
+async function endEvent() {
+  try {
+    await showConfirmDialog({ title: `${g.event.name} 끝내기`, message: '끝내면 방장 말고는 점수, 선물, 뽑기, 투표를 바꿀 수 없어요. 열려 있는 버저와 투표는 닫히고 진행 중인 마피아는 중단돼요. 방장은 나중에 다시 열 수 있어요.', confirmButtonText: '끝내기', cancelButtonText: '취소' })
+  } catch { return }
+  await run(() => rpc('end_event', { p_group: g.id }))
+}
+const reopen = () => run(async () => { await rpc('reopen_event', { p_group: g.id }); showToast('다시 열었어요') })
 async function openNext() {
   const name = nextName.value.trim()
   try {
@@ -32,7 +39,7 @@ async function openNext() {
     <van-empty v-if="!g.me.is_host" image="error" description="방장만 쓸 수 있는 화면이에요." />
     <template v-else>
       <h1 class="page-title">{{ g.event.name }}</h1>
-      <p class="lead">지금 열려 있는 모임이에요.</p>
+      <p class="lead">{{ g.event.ended_at ? '끝난 모임이에요. 방장만 기록을 고칠 수 있어요.' : '지금 열려 있는 모임이에요.' }}</p>
       <p v-if="error" class="err" role="alert" style="margin-bottom: 12px">{{ error }}</p>
 
       <van-cell-group inset>
@@ -43,6 +50,11 @@ async function openNext() {
           <template #value><van-switch :model-value="g.event.scores_open" :disabled="busy" aria-label="누구나 점수 주기" @update:model-value="v => flag('scores_open', v)" /></template>
         </van-cell>
       </van-cell-group>
+
+      <div style="margin-top: 14px">
+        <van-button v-if="!g.event.ended_at" block plain type="danger" :disabled="busy" @click="endEvent">모임 끝내기</van-button>
+        <van-button v-else block plain :disabled="busy" @click="reopen">끝낸 모임 다시 열기</van-button>
+      </div>
 
       <section class="section">
         <h2 class="section-title">다음 모임 열기</h2>

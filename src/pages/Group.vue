@@ -2,6 +2,8 @@
 import { provide, computed, watch, onMounted, onUnmounted } from 'vue'
 import { showNotify } from 'vant'
 import { sfx, soundOn, toggleSound, unlock } from '../lib/sfx.js'
+import { party } from '../lib/fx.js'
+import { josa } from '../lib/josa.js'
 import { useRoute, useRouter } from 'vue-router'
 import { createGroupStore, usePoll, rememberGroup, forgetGroup } from '../store.js'
 
@@ -38,6 +40,9 @@ watch(() => store.mafia?.id, (v, old) => { if (v && old !== v && store.loaded &&
 watch(() => store.draws[0]?.id, (v, old) => {
   if (v && seen && v !== old && store.draws[0].member_id !== store.me.id) announce(`${store.name(store.draws[0].member_id)}: ${store.draws[0].title} 결과가 나왔어요`, 'draw', 'pop')
 })
+watch(() => store.event?.ended_at, (v, old) => {
+  if (v && !old && seen) { sfx.tada(); party(); showNotify({ type: 'primary', message: `${josa(store.event.name, '이/가')} 끝났어요. 눌러서 최종 순위 보기`, duration: 5000, onClick: () => router.push(`${base.value}/scores`) }) }
+})
 watch(() => store.event?.gifts_revealed, (v, old) => { if (v && old === false) announce('선물이 공개됐어요. 눌러서 열어 보기', 'gift', 'tada') })
 let seen = false
 watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
@@ -62,7 +67,12 @@ watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
       <p v-if="store.error" class="err" role="alert">{{ store.error }}</p>
       <van-loading v-else style="margin-top: 40px" />
     </main>
-    <router-view v-else />
+    <template v-else>
+      <van-notice-bar v-if="store.event.ended_at" left-icon="flag-o" :scrollable="false" wrapable>
+        {{ store.event.name }}: 끝난 모임이에요. {{ store.me.is_host ? '방장인 나만 기록을 고칠 수 있어요.' : '기록만 볼 수 있어요.' }}
+      </van-notice-bar>
+      <router-view />
+    </template>
 
     <van-tabbar v-if="store.loaded && !deep" route placeholder safe-area-inset-bottom>
       <van-tabbar-item :to="base" icon="wap-home-o" replace>홈</van-tabbar-item>

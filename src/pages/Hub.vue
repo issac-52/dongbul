@@ -22,6 +22,8 @@ async function share() {
     <h1 class="hero">{{ g.event.name }}</h1>
     <p class="lead">{{ g.members.length }}명이 들어와 있어요.</p>
 
+    <div v-if="g.event.ended_at && top.length" class="banner pop-in" style="margin-bottom: 12px">우승 {{ top[0].name }} {{ top[0].total }}점</div>
+
     <div class="box">
       <div class="people">
         <div v-for="m in g.members" :key="m.id" class="person" :class="{ me: m.id === g.me.id }">

@@ -185,6 +185,14 @@ assert.equal(await pages[mi].locator('.role-card.open').count(), 1)
 await pages[mi].getByText('같은 편:').waitFor(); await shot(pages[mi], '12-mafia-card-open')
 await pages[mi].locator('.role-card').dispatchEvent('pointerup')
 assert.equal(await pages[roles.indexOf('시민')].getByText('같은 편:').count(), 0)
+{
+  const mafias = roles.map((r, i) => (r === '마피아' ? i : -1)).filter(i => i >= 0), [m1, m2] = mafias
+  await pages[m1].locator('.box .opts .opt').first().click(); await pages[m1].getByRole('button', { name: '이 선택으로 확정' }).click()
+  await pages[m2].locator('.opt .van-tag', { hasText: names[m1] }).waitFor({ timeout: 8000 })
+  await pages[m2].getByText('마피아 2명 중 1명이 골랐어요').waitFor(); await shot(pages[m2], '12b-mafia-votes')
+  await pages[m1].getByText('마피아 투표 현황').waitFor()
+  assert.equal(await pages[roles.indexOf('시민')].locator('.opt .van-tag').count(), 0)
+}
 
 let ended = false, sawDay = false, sawVote = false
 for (let step = 0; step < 150 && !ended; step++) {
@@ -210,14 +218,27 @@ for (const p of pages) assert.ok(await p.getByText(/이겼어요/).count() > 0)
 assert.equal(await host.getByRole('button', { name: '역할 나누고 시작' }).count(), 1)
 await host.goto(`${BASE}#/g/${gid}`); await host.waitForSelector('.people'); await sleep(300); await shot(host, '16-hub')
 
-// 9. 다음 모임 열기: 점수판이 비고 지난 모임에 기록이 남는다
+// 9. 모임 끝내기: 방장 말고는 못 바꾼다. 다시 열면 풀린다.
+await host.goto(`${BASE}#/g/${gid}/host`)
+await host.getByRole('button', { name: '모임 끝내기' }).click()
+await host.getByRole('button', { name: '끝내기', exact: true }).click()
+await host.getByText('방장인 나만 기록을 고칠 수 있어요').waitFor()
+await np.goto(`${BASE}#/g/${gid}/gift`); await np.getByText('기록만 볼 수 있어요').waitFor()
+await np.getByPlaceholder('예: 충전식 손난로').fill('늦은 선물'); await np.getByRole('button', { name: /고쳐서 저장|선물 등록/ }).click()
+await np.getByText('끝난 모임이에요. 방장만 바꿀 수 있어요').waitFor()
+await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByText('최종 순위예요').waitFor()
+assert.equal(await np.getByRole('button', { name: /점 주기/ }).count(), 0)
+await shot(np, '16b-ended')
+await host.getByRole('button', { name: '끝낸 모임 다시 열기' }).click(); await host.getByText('지금 열려 있는 모임이에요').waitFor()
+
+// 10. 다음 모임 열기: 점수판이 비고 지난 모임에 기록이 남는다
 await host.goto(`${BASE}#/g/${gid}/host`)
 await host.getByPlaceholder('예: 신년회').fill('신년회')
 await host.getByRole('button', { name: '새 모임 열기' }).click()
 await host.getByRole('button', { name: '열기', exact: true }).click()
 await host.getByRole('heading', { name: '신년회' }).waitFor()
 await host.getByText('지난 모임').waitFor()
-await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByRole('heading', { name: '신년회 점수판' }).waitFor(); await np.getByText('송년회').waitFor()
+await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByRole('heading', { name: '신년회 점수판' }).waitFor(); await np.locator('.van-cell', { hasText: '송년회' }).waitFor()
 assert.equal(await np.locator('.rank-row strong', { hasText: /^0점$/ }).count(), names.length)
 await shot(np, '17-scores-next-event')
 

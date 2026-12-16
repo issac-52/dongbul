@@ -9,7 +9,7 @@ const g = inject('group')
 const picked = reactive(new Set())
 const form = reactive({ points: 1, reason: '' })
 const busy = ref(false), error = ref('')
-const canEdit = computed(() => g.me.is_host || g.event.scores_open)
+const canEdit = computed(() => g.me.is_host || (g.event.scores_open && !g.event.ended_at))
 
 // 동점이면 같은 등수
 const ranking = computed(() => {
@@ -64,7 +64,7 @@ const canUndo = l => g.me.is_host || l.by === g.me.id
 <template>
   <main class="page">
     <h1 class="page-title">{{ g.event.name }} 점수판</h1>
-    <p class="lead">{{ canEdit ? '사람을 눌러서 고르고 아래에서 점수를 주세요.' : '점수는 방장이 줘요.' }}</p>
+    <p class="lead">{{ g.event.ended_at && !g.me.is_host ? '모임이 끝났어요. 최종 순위예요.' : canEdit ? '사람을 눌러서 고르고 아래에서 점수를 주세요.' : '점수는 방장이 줘요.' }}</p>
 
     <div class="box">
       <TransitionGroup tag="ul" name="rank" class="plain">

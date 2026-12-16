@@ -114,6 +114,33 @@ ps = await call(users[4], 'poll_state', G)
 assert.equal(ps.polls.length, 2); assert.equal(ps.polls[0].results[0].choice, ids[1]); assert.equal(ps.polls[0].results[0].voters, null)
 await rejects(call(randomUUID(), 'poll_vote', { p_poll: p2, p_choice: ids[1] }), /멤버가 아니/)
 
+// 모임 끝내기: 방장 말고는 아무것도 못 바꾼다. 다시 열면 풀린다.
+await call(users[0], 'buzzer_open', G)
+const pOpen = await call(users[3], 'poll_create', { ...G, p_question: '끝나기 전 투표', p_kind: 'member', p_options: null, p_anonymous: true })
+await call(users[0], 'mafia_start', { ...G, p_members: ids, p_mafia: 2, p_doctor: true, p_police: true, p_discuss: 60 })
+await rejects(call(users[4], 'end_event', G), /방장만/)
+await call(users[0], 'end_event', G)
+st = await call(users[4], 'get_state', G)
+assert.ok(st.event.ended_at); assert.equal(st.buzzer_open, false); assert.equal(st.poll_open, false); assert.equal(st.mafia.status, 'ended')
+for (const [fn, args] of [['set_gift', { ...G, p_title: '늦은 선물', p_hint: '' }], ['add_draw', { ...G, p_kind: 'pick', p_title: 'x', p_result: {} }],
+  ['add_scores', { ...G, p_members: [ids[4]], p_points: 1, p_reason: '' }], ['poll_create', { ...G, p_question: 'q', p_kind: 'member', p_options: null, p_anonymous: true }],
+  ['set_gift', { ...G, p_title: '', p_hint: '' }]]) {
+  if (fn === 'set_gift' && args.p_title === '') { await call(users[2], 'set_gift', { ...args }).then(() => assert.fail('삭제가 막혀야 한다'), e => assert.match(e.message, /끝난 모임/)); continue }
+  await rejects(call(users[4], fn, args), /끝난 모임/)
+}
+const sEnd = (await call(users[4], 'get_state', G)).scores.length
+await call(users[0], 'add_scores', { ...G, p_members: [ids[4]], p_points: 7, p_reason: '방장 정정' })
+await call(users[0], 'set_gift', { ...G, p_title: '방장 선물', p_hint: '' })
+assert.equal((await call(users[4], 'get_state', G)).scores.find(x => x.member_id === ids[4]).total >= 7, true)
+await call(users[0], 'undo_scores', { ...G, p_batch: (await call(users[0], 'get_state', G)).score_log[0].batch })
+assert.equal((await call(users[4], 'get_state', G)).scores.length, sEnd)
+await rejects(call(users[4], 'reopen_event', G), /방장만/)
+await call(users[0], 'reopen_event', G)
+assert.equal((await call(users[4], 'get_state', G)).event.ended_at, null)
+await call(users[4], 'add_draw', { ...G, p_kind: 'pick', p_title: '다시 열림', p_result: { names: ['x'] } })
+await call(users[0], 'set_gift', { ...G, p_title: '', p_hint: '' })
+await db.query(`delete from draws where title = '다시 열림'`)
+
 // 멤버 미리 넣기: 빈자리를 만들고, 같은 이름과 비밀번호로 입장하면 이어받는다
 {
   const h = randomUUID(), f = randomUUID()
