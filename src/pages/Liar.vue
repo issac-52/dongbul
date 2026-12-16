@@ -27,11 +27,22 @@ async function call(fn, args) {
   error.value = ''; busy.value = true
   try { await rpc(fn, args); await load(); await g.refresh() } catch (e) { error.value = e.message } finally { busy.value = false }
 }
+// 이 폰에서 이미 나온 제시어는 다시 뽑지 않는다. 주제의 단어를 다 쓰면 처음부터 다시.
+const USED = `liar-used:${g.id}`
+function pickFresh(list) {
+  let used = []
+  try { used = JSON.parse(localStorage.getItem(USED)) || [] } catch {}
+  let fresh = list.filter(w => !used.includes(w))
+  if (!fresh.length) { used = used.filter(w => !list.includes(w)); fresh = list }
+  const word = fresh[randInt(fresh.length)]
+  try { localStorage.setItem(USED, JSON.stringify([...used, word])) } catch {}
+  return word
+}
 function start() {
   const custom = setup.category === '직접 입력'
   const list = liarWords[setup.category] ?? []
   // 제시어는 방장 폰에서 뽑지만 화면에는 보여 주지 않는다. 방장도 같이 놀 수 있게.
-  const word = custom ? setup.custom.trim() : list[randInt(list.length)]
+  const word = custom ? setup.custom.trim() : pickFresh(list)
   call('liar_start', { p_group: g.id, p_members: joined.value.map(m => m.id), p_category: custom ? '직접 입력' : setup.category, p_word: word, p_liars: setup.liars })
 }
 async function vote(id) {
