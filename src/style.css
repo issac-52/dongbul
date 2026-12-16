@@ -1,0 +1,149 @@
+/* 동불: 밝은 테마. 화면 부품은 Vant, 글꼴은 Pretendard.
+   대표색을 바꾸려면 아래 --brand 두 줄만 고치면 된다. */
+:root {
+  --brand: #ff5a6e;
+  --brand-soft: #fff0f2;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --text: #191f28;
+  --sub: #6b7684;
+  --line: #e5e8eb;
+  --font: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+
+  /* Vant 테마 */
+  --van-primary-color: var(--brand);
+  --van-base-font: var(--font);
+  --van-text-color: var(--text);
+  --van-text-color-2: var(--sub);
+  --van-background: var(--bg);
+  --van-background-2: var(--surface);
+  --van-border-color: var(--line);
+  --van-radius-md: 10px;
+  --van-radius-lg: 16px;
+  --van-button-large-height: 52px;
+  --van-button-default-font-size: 16px;
+  --van-button-radius: 12px;
+  --van-cell-font-size: 16px;
+  --van-cell-vertical-padding: 14px;
+  --van-cell-group-inset-padding: 0;
+  --van-cell-group-inset-radius: 16px;
+  --van-field-label-color: var(--text);
+  --van-nav-bar-title-font-size: 17px;
+  --van-nav-bar-icon-color: var(--text);
+  --van-nav-bar-text-color: var(--text);
+  --van-tabs-default-color: var(--brand);
+  --van-tag-font-size: 12.5px;
+  --van-tag-padding: 2px 8px;
+  --van-tabbar-item-active-color: var(--brand);
+  --van-notice-bar-background: var(--brand-soft);
+  --van-notice-bar-text-color: var(--text);
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text); font-family: var(--font);
+  font-size: 16px; line-height: 1.55; word-break: keep-all; -webkit-tap-highlight-color: transparent;
+}
+#app { max-width: 480px; min-height: 100dvh; margin: 0 auto; background: var(--bg); }
+h1, h2, h3, p { margin: 0; }
+button, input, select, textarea { font-family: inherit; }
+.page { padding: 20px 16px 28px; }
+.hero { font-size: 34px; font-weight: 800; letter-spacing: -0.6px; line-height: 1.2; }
+.page-title { font-size: 24px; font-weight: 800; letter-spacing: -0.4px; line-height: 1.3; }
+.lead { color: var(--sub); margin: 4px 0 18px; }
+.sub { color: var(--sub); font-size: 14px; }
+.section { margin-top: 24px; }
+.section-title { font-size: 15px; font-weight: 700; color: var(--sub); margin: 0 4px 8px; }
+code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
+
+.box { background: var(--surface); border-radius: 16px; padding: 18px 16px; }
+.box + .box, .box + .van-cell-group, .van-cell-group + .box, .reveal + .reveal { margin-top: 12px; }
+.box h2 { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+.stack > * + * { margin-top: 10px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > .grow { flex: 1; min-width: 0; }
+.center { text-align: center; }
+.err { color: #e03131; font-size: 14px; font-weight: 600; }
+.num { font-variant-numeric: tabular-nums; }
+.big-num { font-size: 52px; font-weight: 800; line-height: 1.1; letter-spacing: -1px; color: var(--brand); font-variant-numeric: tabular-nums; }
+
+/* 선택지 버튼 */
+.opts { display: grid; gap: 8px; }
+.opts.two { grid-template-columns: 1fr 1fr; }
+.opt {
+  min-height: 50px; padding: 10px 14px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--surface);
+  color: var(--text); font-size: 15.5px; font-weight: 600; text-align: left; cursor: pointer; line-height: 1.35;
+  transition: background 0.12s, border-color 0.12s;
+}
+.opt[aria-pressed='true'] { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+.opt:disabled { opacity: 0.45; }
+.opt:focus-visible, .seat:focus-visible, .role-card:focus-visible, .reveal:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+.native-input { width: 100%; border: 0; background: transparent; color: var(--text); font-size: 16px; padding: 0; min-height: 24px; }
+select.native-input { appearance: none; -webkit-appearance: none; }
+textarea.plain { width: 100%; min-height: 110px; padding: 12px 14px; border-radius: 12px; border: 1.5px solid var(--line); font-size: 15px; resize: vertical; color: var(--text); }
+
+/* 멤버 */
+.people { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px 4px; }
+.person { text-align: center; min-width: 0; }
+.avatar {
+  width: 48px; height: 48px; margin: 0 auto 4px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: var(--brand-soft); color: var(--brand); font-weight: 800; font-size: 18px;
+}
+.person.me .avatar { background: var(--brand); color: #fff; }
+.person.dead .avatar { background: var(--line); color: var(--sub); }
+.person.dead .nm { text-decoration: line-through; color: var(--sub); }
+.person .nm { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person .mark { font-size: 11.5px; color: var(--sub); min-height: 17px; }
+
+ul.plain { list-style: none; margin: 0; padding: 0; }
+ul.plain > li { padding: 10px 0; border-top: 1px solid var(--line); }
+ul.plain > li:first-child { border-top: 0; padding-top: 0; }
+ul.plain > li:last-child { padding-bottom: 0; }
+.bottom-bar { position: sticky; bottom: 0; margin: 20px -16px -28px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); }
+.reveal { display: block; width: 100%; text-align: left; border: 0; cursor: pointer; font-size: inherit; color: inherit; }
+.bar { height: 8px; border-radius: 4px; background: var(--bg); overflow: hidden; }
+.bar > i { display: block; height: 100%; border-radius: 4px; background: var(--brand); }
+
+/* 마피아 역할 카드: 꾹 누르는 동안만 뒤집힌다 */
+.role-card { position: relative; height: 200px; perspective: 800px; user-select: none; -webkit-user-select: none; touch-action: none; border-radius: 16px; }
+.role-card .face { position: absolute; inset: 0; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; text-align: center; backface-visibility: hidden; transition: transform 0.35s ease; }
+.role-card .back { background: var(--brand); color: #fff; font-weight: 700; }
+.role-card .front { background: var(--surface); transform: rotateY(180deg); box-shadow: inset 0 0 0 2px var(--brand); }
+.role-card.open .back { transform: rotateY(180deg); }
+.role-card.open .front { transform: rotateY(360deg); }
+.role-card .role-name { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; }
+.role-card .role-name.mafia { color: #e03131; }
+@media (prefers-reduced-motion: reduce) { .role-card .face, .opt { transition: none; } }
+
+/* ── 움직임 ── */
+.opt:active:not(:disabled), .van-button:active { transform: scale(0.97); }
+@keyframes pop-in { 0% { transform: scale(0.6); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes bump { 0% { transform: scale(1); } 35% { transform: scale(1.35); } 100% { transform: scale(1); } }
+@keyframes shake { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
+@keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes float-up { 0% { transform: translateY(4px); opacity: 0; } 20% { opacity: 1; } 100% { transform: translateY(-18px); opacity: 0; } }
+@keyframes wiggle { 0%, 86%, 100% { transform: rotate(0); } 89% { transform: rotate(-7deg); } 93% { transform: rotate(7deg); } 96% { transform: rotate(-4deg); } }
+@keyframes pulse-ring { 0% { box-shadow: 0 10px 0 #d9435a, 0 0 0 0 rgba(255, 90, 110, 0.5); } 100% { box-shadow: 0 10px 0 #d9435a, 0 0 0 26px rgba(255, 90, 110, 0); } }
+.pop-in { animation: pop-in 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.bump { animation: bump 0.4s ease-out; }
+.shake { animation: shake 0.4s ease-in-out; }
+.bar > i { transform-origin: left; animation: grow 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.banner { background: var(--brand); color: #fff; border-radius: 16px; padding: 14px 16px; text-align: center; font-size: 22px; font-weight: 800; letter-spacing: -0.4px; }
+.sound-btn { border: 0; background: transparent; padding: 6px; margin-left: 6px; color: var(--text); display: inline-flex; cursor: pointer; }
+.sound-btn.off { color: var(--line); }
+
+/* 마피아의 밤: 화면 전체가 어두워진다 */
+body, #app, .van-nav-bar, .van-tabbar, .box { transition: background-color 0.6s ease, color 0.6s ease; }
+body.night {
+  --bg: #121829; --surface: #1c2540; --text: #f1f3f7; --sub: #9aa5bd; --line: #2e3a5c; --brand-soft: #3b2438;
+  --van-text-color: var(--text); --van-text-color-2: var(--sub); --van-background: var(--bg); --van-background-2: var(--surface);
+  --van-border-color: var(--line); --van-nav-bar-icon-color: var(--text); --van-nav-bar-text-color: var(--text); --van-nav-bar-title-text-color: var(--text);
+  --van-notice-bar-background: var(--brand-soft); --van-notice-bar-text-color: var(--text); --van-tabbar-item-text-color: var(--sub);
+  --van-nav-bar-background: var(--surface); --van-tabbar-background: var(--surface); --van-cell-background: var(--surface); --van-cell-group-background: var(--surface);
+  --van-cell-label-color: var(--sub); --van-cell-value-color: var(--sub); --van-field-input-text-color: var(--text); --van-button-plain-background: var(--surface);
+  --van-cell-text-color: var(--text); --van-button-default-background: var(--surface); --van-button-default-color: var(--text); --van-button-default-border-color: var(--line);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pop-in, .bump, .shake, .bar > i, .gift-box, .buzzer.live { animation: none !important; }
+  body, #app, .van-nav-bar, .van-tabbar, .box { transition: none; }
+}

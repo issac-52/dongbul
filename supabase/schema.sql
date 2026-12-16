@@ -1,0 +1,764 @@
+-- 동불(동인천불알모임) 파티 앱: 테이블과 서버 함수
+-- Supabase 대시보드의 SQL Editor에 통째로 붙여 넣고 실행하면 된다.
+-- 모든 테이블은 직접 읽기/쓰기를 막고(RLS, 정책 없음), 아래 함수로만 접근한다.
+-- 그래서 개발자 도구로 남의 마피아 역할, 공개 전 선물, 마감 전 투표를 볼 수 없다.
+--
+-- 구조: groups(크루, 한 번 만들면 계속 씀) → events(모임 회차: 송년회, 신년회 …)
+-- 선물, 뽑기, 점수, 버저, 투표는 회차마다 따로 쌓인다. 멤버와 마피아는 크루에 붙는다.
+
+create table if not exists public.groups (
+  id uuid primary key default gen_random_uuid(),
+  code text unique not null,
+  name text not null,
+  host_member_id uuid,
+  current_event_id uuid,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.members (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.groups(id) on delete cascade,
+  user_id uuid not null,
+  name text not null,
+  pin text not null,
+  created_at timestamptz not null default now(),
+  unique (group_id, name)
+);
+create index if not exists members_user_idx on public.members(user_id);
+
+create table if not exists public.events (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.groups(id) on delete cascade,
+  name text not null,
+  gifts_revealed boolean not null default false,
+  scores_open boolean not null default false,   -- 켜면 방장이 아니어도 점수를 줄 수 있다
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.gifts (
+  event_id uuid not null references public.events(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  title text not null,
+  hint text,
+  updated_at timestamptz not null default now(),
+  primary key (event_id, member_id)
+);
+
+create table if not exists public.draws (
+  id bigserial primary key,
+  event_id uuid not null references public.events(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  kind text not null,
+  title text not null,
+  result jsonb not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.score_entries (
+  id bigserial primary key,
+  event_id uuid not null references public.events(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  points int not null,
+  reason text,
+  batch uuid not null,              -- 한 번에 준 점수 묶음(되돌리기 단위)
+  created_by uuid not null references public.members(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create index if not exists score_entries_event_idx on public.score_entries(event_id);
+
+create table if not exists public.buzzer_rounds (
+  id bigserial primary key,
+  event_id uuid not null references public.events(id) on delete cascade,
+  status text not null default 'open',   -- open | closed
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.buzzes (
+  round_id bigint not null references public.buzzer_rounds(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  wrong boolean not null default false,
+  at timestamptz not null default clock_timestamp(),
+  primary key (round_id, member_id)
+);
+
+create table if not exists public.polls (
+  id bigserial primary key,
+  event_id uuid not null references public.events(id) on delete cascade,
+  question text not null,
+  kind text not null,               -- member(멤버 지목) | options(선택지)
+  options jsonb,
+  anonymous boolean not null default true,
+  status text not null default 'open',   -- open | closed
+  created_by uuid not null references public.members(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.poll_votes (
+  poll_id bigint not null references public.polls(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  choice text not null,
+  primary key (poll_id, member_id)
+);
+
+create table if not exists public.mafia_games (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.groups(id) on delete cascade,
+  status text not null,            -- night | day | vote | ended
+  round int not null default 1,
+  phase_ends_at timestamptz,
+  discuss_seconds int not null default 180,
+  winner text,                     -- mafia | citizen | aborted
+  events jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.mafia_players (
+  game_id uuid not null references public.mafia_games(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  role text not null,              -- mafia | doctor | police | citizen
+  alive boolean not null default true,
+  primary key (game_id, member_id)
+);
+
+create table if not exists public.mafia_actions (
+  game_id uuid not null references public.mafia_games(id) on delete cascade,
+  round int not null,
+  phase text not null,             -- night | vote
+  actor uuid not null references public.members(id) on delete cascade,
+  target uuid,
+  result jsonb,
+  primary key (game_id, round, phase, actor)
+);
+
+-- 정답자 기록(정답 연출용). 이전 버전에서 올라온 테이블에도 추가되도록 따로 둔다.
+alter table public.buzzer_rounds add column if not exists winner uuid references public.members(id) on delete set null;
+alter table public.buzzer_rounds add column if not exists win_points int;
+
+alter table public.groups enable row level security;
+alter table public.members enable row level security;
+alter table public.events enable row level security;
+alter table public.gifts enable row level security;
+alter table public.draws enable row level security;
+alter table public.score_entries enable row level security;
+alter table public.buzzer_rounds enable row level security;
+alter table public.buzzes enable row level security;
+alter table public.polls enable row level security;
+alter table public.poll_votes enable row level security;
+alter table public.mafia_games enable row level security;
+alter table public.mafia_players enable row level security;
+alter table public.mafia_actions enable row level security;
+
+-- ───────────────────────── 공통 ─────────────────────────
+
+create or replace function public._me(p_group uuid) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v uuid;
+begin
+  if auth.uid() is null then raise exception '로그인이 필요해요'; end if;
+  select id into v from members where group_id = p_group and user_id = auth.uid();
+  if v is null then raise exception '이 모임의 멤버가 아니에요'; end if;
+  return v;
+end $$;
+
+create or replace function public._is_host(p_group uuid, p_member uuid) returns boolean
+language sql security definer set search_path = public as $$
+  select exists(select 1 from groups where id = p_group and host_member_id = p_member)
+$$;
+
+create or replace function public._event(p_group uuid) returns uuid
+language sql security definer set search_path = public as $$
+  select current_event_id from groups where id = p_group
+$$;
+
+-- 크루를 만들면서 첫 모임 회차도 같이 연다
+create or replace function public.create_group(p_name text, p_event text, p_host_name text, p_pin text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_code text; v_group uuid; v_member uuid; v_event uuid;
+begin
+  if auth.uid() is null then raise exception '로그인이 필요해요'; end if;
+  if length(trim(coalesce(p_event, ''))) = 0 or length(trim(coalesce(p_host_name, ''))) = 0 then
+    raise exception '모임 이름과 내 이름을 입력해 주세요';
+  end if;
+  if p_pin !~ '^[0-9]{4}$' then raise exception '비밀번호는 숫자 4자리예요'; end if;
+  loop
+    v_code := lpad((floor(random() * 100000))::int::text, 5, '0');
+    exit when not exists(select 1 from groups where code = v_code);
+  end loop;
+  insert into groups(code, name) values (v_code, coalesce(nullif(trim(p_name), ''), '동불')) returning id into v_group;
+  insert into members(group_id, user_id, name, pin) values (v_group, auth.uid(), trim(p_host_name), p_pin) returning id into v_member;
+  insert into events(group_id, name) values (v_group, trim(p_event)) returning id into v_event;
+  update groups set host_member_id = v_member, current_event_id = v_event where id = v_group;
+  return jsonb_build_object('group_id', v_group, 'code', v_code, 'member_id', v_member);
+end $$;
+
+-- 같은 이름이 이미 있으면 비밀번호가 맞을 때 그 멤버로 다시 들어간다(기기나 브라우저를 바꿨을 때).
+create or replace function public.join_group(p_code text, p_name text, p_pin text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_group uuid; m members%rowtype; v_member uuid;
+begin
+  if auth.uid() is null then raise exception '로그인이 필요해요'; end if;
+  if length(trim(p_name)) = 0 then raise exception '이름을 입력해 주세요'; end if;
+  if p_pin !~ '^[0-9]{4}$' then raise exception '비밀번호는 숫자 4자리예요'; end if;
+  select id into v_group from groups where code = trim(p_code);
+  if v_group is null then raise exception '입장 코드가 맞지 않아요'; end if;
+
+  select * into m from members where group_id = v_group and name = trim(p_name);
+  if found then
+    if m.pin <> p_pin then raise exception '이미 있는 이름이에요. 본인이면 처음 정한 비밀번호를 입력해 주세요'; end if;
+    if exists(select 1 from members where group_id = v_group and user_id = auth.uid() and id <> m.id) then
+      raise exception '이 기기는 이미 다른 이름으로 들어와 있어요';
+    end if;
+    update members set user_id = auth.uid() where id = m.id;
+    return jsonb_build_object('group_id', v_group, 'member_id', m.id);
+  end if;
+
+  select id into v_member from members where group_id = v_group and user_id = auth.uid();
+  if v_member is not null then
+    return jsonb_build_object('group_id', v_group, 'member_id', v_member);
+  end if;
+  if (select count(*) from members where group_id = v_group) >= 30 then raise exception '모임 정원이 찼어요'; end if;
+  insert into members(group_id, user_id, name, pin) values (v_group, auth.uid(), trim(p_name), p_pin) returning id into v_member;
+  return jsonb_build_object('group_id', v_group, 'member_id', v_member);
+end $$;
+
+-- 방장: 멤버를 이름만으로 미리 넣어 둔다(테스트용 또는 친구 자리 미리 만들기).
+-- 미리 넣은 멤버는 아직 기기가 없는 빈자리다. 친구가 같은 이름과 이 비밀번호로 입장하면 그 자리를 이어받는다.
+create or replace function public.seed_members(p_group uuid, p_names text[], p_pin text) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_name text; n int := 0;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if p_pin !~ '^[0-9]{4}$' then raise exception '비밀번호는 숫자 4자리예요'; end if;
+  foreach v_name in array coalesce(p_names, '{}') loop
+    v_name := left(trim(v_name), 10);
+    continue when length(v_name) = 0;
+    continue when exists(select 1 from members where group_id = p_group and name = v_name);
+    if (select count(*) from members where group_id = p_group) >= 30 then raise exception '모임 정원이 찼어요'; end if;
+    -- 적은 순서대로 보이도록 시각을 한 명씩 다르게 남긴다
+    insert into members(group_id, user_id, name, pin, created_at) values (p_group, gen_random_uuid(), v_name, p_pin, clock_timestamp());
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- 방장: 다음 모임 회차를 연다. 지난 회차의 점수와 선물은 기록으로 남는다.
+create or replace function public.new_event(p_group uuid, p_name text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if length(trim(coalesce(p_name, ''))) = 0 then raise exception '모임 이름을 입력해 주세요'; end if;
+  insert into events(group_id, name) values (p_group, trim(p_name)) returning id into v_event;
+  update groups set current_event_id = v_event where id = p_group;
+  return v_event;
+end $$;
+
+create or replace function public.set_event_flag(p_group uuid, p_what text, p_value boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if p_what = 'gifts' then update events set gifts_revealed = p_value where id = _event(p_group);
+  elsif p_what = 'scores_open' then update events set scores_open = p_value where id = _event(p_group);
+  else raise exception '알 수 없는 항목이에요'; end if;
+end $$;
+
+create or replace function public.get_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); g groups%rowtype; e events%rowtype; r jsonb;
+begin
+  select * into g from groups where id = p_group;
+  select * into e from events where id = g.current_event_id;
+  select jsonb_build_object(
+    'group', jsonb_build_object('id', g.id, 'name', g.name, 'code', g.code, 'host_member_id', g.host_member_id),
+    'event', jsonb_build_object('id', e.id, 'name', e.name, 'gifts_revealed', e.gifts_revealed, 'scores_open', e.scores_open),
+    'me', (select jsonb_build_object('id', id, 'name', name, 'is_host', id = g.host_member_id) from members where id = v_me),
+    'members', (select coalesce(jsonb_agg(jsonb_build_object(
+        'id', m.id, 'name', m.name,
+        'has_gift', exists(select 1 from gifts x where x.member_id = m.id and x.event_id = e.id)
+      ) order by m.created_at, m.id), '[]'::jsonb) from members m where m.group_id = p_group),
+    'my_gift', (select jsonb_build_object('title', title, 'hint', hint) from gifts where member_id = v_me and event_id = e.id),
+    'gifts', case when e.gifts_revealed then
+        (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'title', title, 'hint', hint)), '[]'::jsonb)
+         from gifts where event_id = e.id)
+      else null end,
+    'draws', (select coalesce(jsonb_agg(d order by (d->>'id')::bigint desc), '[]'::jsonb) from (
+        select jsonb_build_object('id', id, 'member_id', member_id, 'kind', kind, 'title', title,
+          'result', result, 'created_at', created_at) d
+        from draws where event_id = e.id order by id desc limit 30) q),
+    'scores', (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'total', total)), '[]'::jsonb)
+               from (select member_id, sum(points)::int total from score_entries where event_id = e.id group by member_id) q),
+    'score_log', (select coalesce(jsonb_agg(l order by (l->>'at') desc), '[]'::jsonb) from (
+        select jsonb_build_object('batch', batch, 'points', max(points), 'reason', max(reason), 'by', max(created_by::text),
+          'at', max(created_at), 'member_ids', jsonb_agg(member_id)) l
+        from score_entries where event_id = e.id group by batch order by max(created_at) desc limit 8) q),
+    'past', (select coalesce(jsonb_agg(p order by (p->>'created_at') desc), '[]'::jsonb) from (
+        select jsonb_build_object('id', ev.id, 'name', ev.name, 'created_at', ev.created_at,
+          'scores', (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'total', total) order by total desc), '[]'::jsonb)
+                     from (select member_id, sum(points)::int total from score_entries where event_id = ev.id group by member_id) t)) p
+        from events ev where ev.group_id = p_group and ev.id <> e.id order by ev.created_at desc limit 12) q),
+    'mafia', (select jsonb_build_object('id', id, 'status', status) from mafia_games
+              where group_id = p_group order by created_at desc limit 1),
+    'buzzer_open', exists(select 1 from buzzer_rounds where event_id = e.id and status = 'open'),
+    'poll_open', exists(select 1 from polls where event_id = e.id and status = 'open')
+  ) into r;
+  return r;
+end $$;
+
+-- ───────────────────────── 선물, 뽑기 ─────────────────────────
+
+create or replace function public.set_gift(p_group uuid, p_title text, p_hint text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+begin
+  if length(trim(coalesce(p_title, ''))) = 0 then
+    delete from gifts where member_id = v_me and event_id = v_event;
+    return;
+  end if;
+  insert into gifts(event_id, member_id, title, hint)
+  values (v_event, v_me, trim(p_title), nullif(trim(coalesce(p_hint, '')), ''))
+  on conflict (event_id, member_id) do update set title = excluded.title, hint = excluded.hint, updated_at = now();
+end $$;
+
+create or replace function public.add_draw(p_group uuid, p_kind text, p_title text, p_result jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  insert into draws(event_id, member_id, kind, title, result)
+  values (_event(p_group), v_me, p_kind, left(coalesce(nullif(trim(p_title), ''), '뽑기'), 60), p_result);
+end $$;
+
+-- ───────────────────────── 점수판 ─────────────────────────
+
+-- 여러 명에게 한 번에 같은 점수를 준다(팀 승리 등). 음수면 감점.
+create or replace function public.add_scores(p_group uuid, p_members uuid[], p_points int, p_reason text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group); v_batch uuid := gen_random_uuid(); n int;
+begin
+  if not _is_host(p_group, v_me) and not (select scores_open from events where id = v_event) then
+    raise exception '지금은 방장만 점수를 줄 수 있어요';
+  end if;
+  if p_points is null or p_points = 0 or abs(p_points) > 1000 then raise exception '점수는 0이 아닌 값으로, 1000 이하여야 해요'; end if;
+  insert into score_entries(event_id, member_id, points, reason, batch, created_by)
+  select v_event, m.id, p_points, nullif(left(trim(coalesce(p_reason, '')), 40), ''), v_batch, v_me
+  from members m where m.group_id = p_group and m.id = any(p_members);
+  get diagnostics n = row_count;
+  if n = 0 then raise exception '점수를 받을 사람을 골라 주세요'; end if;
+  return v_batch;
+end $$;
+
+-- 점수 묶음 하나를 되돌린다. 방장이거나, 본인이 준 점수일 때.
+create or replace function public.undo_scores(p_group uuid, p_batch uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  delete from score_entries
+  where batch = p_batch and event_id = _event(p_group)
+    and (_is_host(p_group, v_me) or created_by = v_me);
+  if not found then raise exception '되돌릴 수 없는 점수예요'; end if;
+end $$;
+
+-- ───────────────────────── 퀴즈 버저 ─────────────────────────
+
+-- 방장: 새 문제. 버저를 열고 지난 기록을 닫는다.
+create or replace function public.buzzer_open(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 버저를 열 수 있어요'; end if;
+  update buzzer_rounds set status = 'closed' where event_id = v_event and status = 'open';
+  insert into buzzer_rounds(event_id) values (v_event);
+end $$;
+
+create or replace function public.buzzer_close(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  update buzzer_rounds set status = 'closed' where event_id = _event(p_group) and status = 'open';
+end $$;
+
+-- 누른 순서는 서버 시계로 매긴다
+create or replace function public.buzz(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_round bigint;
+begin
+  select id into v_round from buzzer_rounds where event_id = _event(p_group) and status = 'open' order by id desc limit 1;
+  if v_round is null then raise exception '버저가 닫혀 있어요'; end if;
+  insert into buzzes(round_id, member_id) values (v_round, v_me) on conflict do nothing;
+end $$;
+
+-- 방장: 오답 처리. 다음으로 누른 사람에게 기회가 넘어간다.
+create or replace function public.buzzer_wrong(p_group uuid, p_member uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  update buzzes set wrong = true
+  where member_id = p_member
+    and round_id = (select id from buzzer_rounds where event_id = _event(p_group) order by id desc limit 1);
+end $$;
+
+-- 방장: 정답 처리. 점수를 주고, 정답자를 남기고, 버저를 닫는다(한 번에).
+create or replace function public.buzzer_correct(p_group uuid, p_member uuid, p_points int) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group); v_round bigint;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  select id into v_round from buzzer_rounds where event_id = v_event and status = 'open' order by id desc limit 1;
+  if v_round is null then raise exception '버저가 닫혀 있어요'; end if;
+  if not exists(select 1 from buzzes where round_id = v_round and member_id = p_member) then
+    raise exception '버저를 누른 사람만 정답 처리할 수 있어요';
+  end if;
+  if p_points is null or p_points < 1 or p_points > 100 then raise exception '점수는 1에서 100 사이여야 해요'; end if;
+  insert into score_entries(event_id, member_id, points, reason, batch, created_by)
+  values (v_event, p_member, p_points, '퀴즈 정답', gen_random_uuid(), v_me);
+  update buzzer_rounds set status = 'closed', winner = p_member, win_points = p_points where id = v_round;
+end $$;
+
+create or replace function public.buzzer_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); r buzzer_rounds%rowtype;
+begin
+  select * into r from buzzer_rounds where event_id = _event(p_group) order by id desc limit 1;
+  if not found then
+    return jsonb_build_object('round', null, 'buzzes', '[]'::jsonb, 'is_host', _is_host(p_group, v_me), 'me_buzzed', false);
+  end if;
+  return jsonb_build_object(
+    'round', jsonb_build_object('id', r.id, 'status', r.status, 'winner', r.winner, 'win_points', r.win_points),
+    'is_host', _is_host(p_group, v_me),
+    'me_buzzed', exists(select 1 from buzzes where round_id = r.id and member_id = v_me),
+    'buzzes', (select coalesce(jsonb_agg(jsonb_build_object('member_id', b.member_id, 'wrong', b.wrong,
+        'ms', round(extract(epoch from (b.at - f.first_at)) * 1000)::int) order by b.at), '[]'::jsonb)
+      from buzzes b, (select min(at) first_at from buzzes where round_id = r.id) f where b.round_id = r.id));
+end $$;
+
+-- ───────────────────────── 현장 투표 ─────────────────────────
+
+-- 누구나 투표를 열 수 있다. 한 번에 하나만 열려 있다.
+create or replace function public.poll_create(p_group uuid, p_question text, p_kind text, p_options jsonb, p_anonymous boolean) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group); v_id bigint; v_opts jsonb;
+begin
+  if length(trim(coalesce(p_question, ''))) = 0 then raise exception '질문을 입력해 주세요'; end if;
+  if p_kind = 'options' then
+    select jsonb_agg(distinct trim(x)) into v_opts from jsonb_array_elements_text(coalesce(p_options, '[]'::jsonb)) x where length(trim(x)) > 0;
+    if v_opts is null or jsonb_array_length(v_opts) < 2 then raise exception '선택지를 2개 이상 적어 주세요'; end if;
+    if jsonb_array_length(v_opts) > 10 then raise exception '선택지는 10개까지예요'; end if;
+    -- 입력한 순서를 지킨다
+    select jsonb_agg(o order by ord) into v_opts from (
+      select trim(x) o, min(ord) ord from jsonb_array_elements_text(p_options) with ordinality t(x, ord)
+      where length(trim(x)) > 0 group by trim(x)) q;
+  elsif p_kind <> 'member' then raise exception '알 수 없는 투표 종류예요';
+  end if;
+  update polls set status = 'closed' where event_id = v_event and status = 'open';
+  insert into polls(event_id, question, kind, options, anonymous, created_by)
+  values (v_event, left(trim(p_question), 80), p_kind, v_opts, coalesce(p_anonymous, true), v_me) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.poll_vote(p_poll bigint, p_choice text) returns void
+language plpgsql security definer set search_path = public as $$
+declare p polls%rowtype; v_group uuid; v_me uuid;
+begin
+  select * into p from polls where id = p_poll;
+  if not found then raise exception '투표를 찾을 수 없어요'; end if;
+  select group_id into v_group from events where id = p.event_id;
+  v_me := _me(v_group);
+  if p.status <> 'open' then raise exception '이미 마감된 투표예요'; end if;
+  if p.kind = 'member' then
+    if not exists(select 1 from members where group_id = v_group and id::text = p_choice) then raise exception '멤버 중에서 골라 주세요'; end if;
+  elsif not (p.options ? p_choice) then raise exception '선택지 중에서 골라 주세요';
+  end if;
+  insert into poll_votes(poll_id, member_id, choice) values (p_poll, v_me, p_choice)
+  on conflict (poll_id, member_id) do update set choice = excluded.choice;
+end $$;
+
+-- 마감은 투표를 연 사람이나 방장이 한다. 마감해야 결과가 보인다.
+create or replace function public.poll_close(p_poll bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare p polls%rowtype; v_group uuid; v_me uuid;
+begin
+  select * into p from polls where id = p_poll;
+  if not found then raise exception '투표를 찾을 수 없어요'; end if;
+  select group_id into v_group from events where id = p.event_id;
+  v_me := _me(v_group);
+  if p.created_by <> v_me and not _is_host(v_group, v_me) then raise exception '투표를 연 사람이나 방장만 마감할 수 있어요'; end if;
+  update polls set status = 'closed' where id = p_poll;
+end $$;
+
+create or replace function public._poll_json(p polls, p_me uuid) returns jsonb
+language sql security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', p.id, 'question', p.question, 'kind', p.kind, 'options', p.options, 'anonymous', p.anonymous,
+    'status', p.status, 'created_by', p.created_by,
+    'voted', (select count(*) from poll_votes where poll_id = p.id),
+    'my_choice', (select choice from poll_votes where poll_id = p.id and member_id = p_me),
+    'results', case when p.status = 'closed' then
+        (select coalesce(jsonb_agg(jsonb_build_object('choice', choice, 'count', c,
+            'voters', case when p.anonymous then null else voters end) order by c desc, choice), '[]'::jsonb)
+         from (select choice, count(*) c, jsonb_agg(member_id) voters from poll_votes where poll_id = p.id group by choice) t)
+      else null end)
+$$;
+
+create or replace function public.poll_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_event uuid := _event(p_group);
+begin
+  return jsonb_build_object(
+    'is_host', _is_host(p_group, v_me),
+    'me', v_me,
+    'polls', (select coalesce(jsonb_agg(_poll_json(p, v_me) order by p.id desc), '[]'::jsonb)
+              from polls p where p.id in (select id from polls where event_id = v_event order by id desc limit 8)));
+end $$;
+
+-- ───────────────────────── 마피아 ─────────────────────────
+
+create or replace function public.mafia_start(
+  p_group uuid, p_members uuid[], p_mafia int, p_doctor boolean, p_police boolean, p_discuss int
+) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_game uuid; n int; ids uuid[]; i int; v_role text;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 시작할 수 있어요'; end if;
+  select array_agg(id order by random()) into ids from members where group_id = p_group and id = any(p_members);
+  n := coalesce(array_length(ids, 1), 0);
+  if n < 4 then raise exception '4명 이상이어야 해요'; end if;
+  if p_mafia < 1 or p_mafia * 2 >= n then raise exception '마피아 수가 너무 많거나 적어요'; end if;
+  if p_mafia + (case when p_doctor then 1 else 0 end) + (case when p_police then 1 else 0 end) > n then
+    raise exception '직업 수가 인원보다 많아요';
+  end if;
+
+  update mafia_games set status = 'ended', winner = coalesce(winner, 'aborted')
+  where group_id = p_group and status <> 'ended';
+
+  insert into mafia_games(group_id, status, round, discuss_seconds)
+  values (p_group, 'night', 1, greatest(30, least(coalesce(p_discuss, 180), 900))) returning id into v_game;
+
+  for i in 1..n loop
+    if i <= p_mafia then v_role := 'mafia';
+    elsif p_doctor and i = p_mafia + 1 then v_role := 'doctor';
+    elsif p_police and i = p_mafia + (case when p_doctor then 1 else 0 end) + 1 then v_role := 'police';
+    else v_role := 'citizen';
+    end if;
+    insert into mafia_players(game_id, member_id, role) values (v_game, ids[i], v_role);
+  end loop;
+  return v_game;
+end $$;
+
+create or replace function public._mafia_winner(p_game uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare m int; c int;
+begin
+  select count(*) filter (where role = 'mafia'), count(*) filter (where role <> 'mafia')
+    into m, c from mafia_players where game_id = p_game and alive;
+  if m = 0 then return 'citizen'; end if;
+  if m >= c then return 'mafia'; end if;
+  return null;
+end $$;
+
+-- 현재 단계(밤 또는 투표)를 지금까지 제출된 선택으로 마감한다
+create or replace function public._mafia_resolve(p_game uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare g mafia_games%rowtype; v_target uuid; v_saved uuid; v_killed uuid; v_win text;
+  v_top int; v_top_n int; v_abstain int; v_tally jsonb; v_event jsonb; v_was_mafia boolean;
+begin
+  select * into g from mafia_games where id = p_game for update;
+
+  if g.status = 'night' then
+    select a.target into v_target
+    from mafia_actions a join mafia_players p on p.game_id = a.game_id and p.member_id = a.actor
+    where a.game_id = p_game and a.round = g.round and a.phase = 'night'
+      and p.role = 'mafia' and p.alive and a.target is not null
+    group by a.target order by count(*) desc, random() limit 1;
+
+    select a.target into v_saved
+    from mafia_actions a join mafia_players p on p.game_id = a.game_id and p.member_id = a.actor
+    where a.game_id = p_game and a.round = g.round and a.phase = 'night' and p.role = 'doctor' and p.alive
+    limit 1;
+
+    if v_target is not null and (v_saved is null or v_saved <> v_target) then
+      v_killed := v_target;
+      update mafia_players set alive = false where game_id = p_game and member_id = v_killed;
+    end if;
+    v_event := jsonb_build_object('type', 'night', 'round', g.round, 'killed', v_killed,
+      'saved', (v_target is not null and v_killed is null));
+    v_win := _mafia_winner(p_game);
+    if v_win is not null then
+      update mafia_games set status = 'ended', winner = v_win, phase_ends_at = null,
+        events = events || v_event where id = p_game;
+    else
+      update mafia_games set status = 'day', phase_ends_at = now() + make_interval(secs => g.discuss_seconds),
+        events = events || v_event where id = p_game;
+    end if;
+
+  elsif g.status = 'vote' then
+    select coalesce(jsonb_agg(jsonb_build_object('target', t.target, 'count', t.c) order by t.c desc), '[]'::jsonb)
+      into v_tally
+    from (select a.target, count(*) c from mafia_actions a
+          where a.game_id = p_game and a.round = g.round and a.phase = 'vote' and a.target is not null
+          group by a.target) t;
+    select count(*) into v_abstain from mafia_actions
+      where game_id = p_game and round = g.round and phase = 'vote' and target is null;
+    v_top := coalesce((v_tally->0->>'count')::int, 0);
+    select count(*) into v_top_n from jsonb_array_elements(v_tally) x where (x->>'count')::int = v_top;
+
+    v_killed := null;
+    -- 최다 득표가 한 명이고 기권보다 많을 때만 처형한다
+    if v_top > 0 and v_top_n = 1 and v_top > v_abstain then
+      v_killed := (v_tally->0->>'target')::uuid;
+      select role = 'mafia' into v_was_mafia from mafia_players where game_id = p_game and member_id = v_killed;
+      update mafia_players set alive = false where game_id = p_game and member_id = v_killed;
+    end if;
+    v_event := jsonb_build_object('type', 'vote', 'round', g.round, 'executed', v_killed,
+      'was_mafia', v_was_mafia, 'tally', v_tally, 'abstain', v_abstain);
+    v_win := _mafia_winner(p_game);
+    if v_win is not null then
+      update mafia_games set status = 'ended', winner = v_win, phase_ends_at = null,
+        events = events || v_event where id = p_game;
+    else
+      update mafia_games set status = 'night', round = g.round + 1, phase_ends_at = null,
+        events = events || v_event where id = p_game;
+    end if;
+  end if;
+end $$;
+
+-- 밤: 역할에 따라 의미가 달라진다(마피아=제거, 의사=보호, 경찰=조사, 시민=효과 없는 지목).
+-- 투표: p_target 이 null 이면 기권.
+create or replace function public.mafia_act(p_game uuid, p_target uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare g mafia_games%rowtype; v_me uuid; me mafia_players%rowtype; t mafia_players%rowtype;
+  v_result jsonb; v_alive int; v_acted int;
+begin
+  select * into g from mafia_games where id = p_game for update;
+  if not found then raise exception '게임을 찾을 수 없어요'; end if;
+  v_me := _me(g.group_id);
+  select * into me from mafia_players where game_id = p_game and member_id = v_me;
+  if not found then raise exception '이번 판에 참가하지 않았어요'; end if;
+  if not me.alive then raise exception '탈락한 뒤에는 선택할 수 없어요'; end if;
+  if g.status not in ('night', 'vote') then raise exception '지금은 선택하는 시간이 아니에요'; end if;
+
+  if p_target is not null then
+    select * into t from mafia_players where game_id = p_game and member_id = p_target;
+    if not found or not t.alive then raise exception '살아 있는 참가자만 고를 수 있어요'; end if;
+  end if;
+
+  if g.status = 'night' then
+    if p_target is null then raise exception '한 명을 골라 주세요'; end if;
+    if me.role = 'mafia' and t.role = 'mafia' then raise exception '같은 편은 고를 수 없어요'; end if;
+    if me.role <> 'doctor' and p_target = v_me then raise exception '자기 자신은 고를 수 없어요'; end if;
+    if me.role = 'police' then
+      if exists(select 1 from mafia_actions where game_id = p_game and round = g.round and phase = 'night' and actor = v_me) then
+        raise exception '이번 밤에는 이미 조사했어요';
+      end if;
+      v_result := jsonb_build_object('is_mafia', t.role = 'mafia');
+    end if;
+  end if;
+
+  insert into mafia_actions(game_id, round, phase, actor, target, result)
+  values (p_game, g.round, g.status, v_me, p_target, v_result)
+  on conflict (game_id, round, phase, actor) do update set target = excluded.target, result = excluded.result;
+
+  select count(*) into v_alive from mafia_players where game_id = p_game and alive;
+  select count(*) into v_acted from mafia_actions a join mafia_players p
+    on p.game_id = a.game_id and p.member_id = a.actor
+    where a.game_id = p_game and a.round = g.round and a.phase = g.status and p.alive;
+  if v_acted >= v_alive then perform _mafia_resolve(p_game); end if;
+
+  return coalesce(v_result, '{}'::jsonb);
+end $$;
+
+-- 토론을 끝내고 투표를 연다. 방장은 언제든, 다른 사람은 토론 시간이 끝난 뒤에만.
+create or replace function public.mafia_start_vote(p_game uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare g mafia_games%rowtype; v_me uuid;
+begin
+  select * into g from mafia_games where id = p_game for update;
+  if not found then raise exception '게임을 찾을 수 없어요'; end if;
+  v_me := _me(g.group_id);
+  if g.status <> 'day' then return; end if;
+  if not _is_host(g.group_id, v_me) and now() < g.phase_ends_at then
+    raise exception '토론 시간이 아직 남았어요';
+  end if;
+  update mafia_games set status = 'vote', phase_ends_at = null where id = p_game;
+end $$;
+
+-- 방장: 누가 폰을 내려놔서 멈췄을 때, 지금까지 제출된 것만으로 넘긴다
+create or replace function public.mafia_force(p_game uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare g mafia_games%rowtype; v_me uuid;
+begin
+  select * into g from mafia_games where id = p_game;
+  if not found then raise exception '게임을 찾을 수 없어요'; end if;
+  v_me := _me(g.group_id);
+  if not _is_host(g.group_id, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if g.status in ('night', 'vote') then perform _mafia_resolve(p_game); end if;
+end $$;
+
+create or replace function public.mafia_abort(p_game uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare g mafia_games%rowtype; v_me uuid;
+begin
+  select * into g from mafia_games where id = p_game;
+  if not found then raise exception '게임을 찾을 수 없어요'; end if;
+  v_me := _me(g.group_id);
+  if not _is_host(g.group_id, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  update mafia_games set status = 'ended', winner = 'aborted', phase_ends_at = null
+  where id = p_game and status <> 'ended';
+end $$;
+
+-- 호출한 사람이 볼 수 있는 것만 담아서 돌려준다
+create or replace function public.mafia_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); g mafia_games%rowtype; me mafia_players%rowtype; v_in boolean;
+begin
+  select * into g from mafia_games where group_id = p_group order by created_at desc limit 1;
+  if not found then
+    return jsonb_build_object('game', null, 'is_host', _is_host(p_group, v_me), 'now', now());
+  end if;
+  select * into me from mafia_players where game_id = g.id and member_id = v_me;
+  v_in := found;
+
+  return jsonb_build_object(
+    'now', now(),
+    'is_host', _is_host(p_group, v_me),
+    'game', jsonb_build_object('id', g.id, 'status', g.status, 'round', g.round,
+      'phase_ends_at', g.phase_ends_at, 'discuss_seconds', g.discuss_seconds,
+      'winner', g.winner, 'events', g.events),
+    'players', (select coalesce(jsonb_agg(jsonb_build_object(
+        'id', p.member_id, 'name', m.name, 'alive', p.alive,
+        'acted', exists(select 1 from mafia_actions a where a.game_id = g.id and a.round = g.round
+                        and a.phase = g.status and a.actor = p.member_id),
+        'role', case when g.status = 'ended' or p.member_id = v_me
+                       or (v_in and me.role = 'mafia' and p.role = 'mafia')
+                     then p.role else null end
+      ) order by m.created_at, m.id), '[]'::jsonb)
+      from mafia_players p join members m on m.id = p.member_id where p.game_id = g.id),
+    'me', jsonb_build_object(
+      'id', v_me, 'in_game', v_in,
+      'role', case when v_in then me.role else null end,
+      'alive', case when v_in then me.alive else false end,
+      'action', (select jsonb_build_object('target', target, 'result', result) from mafia_actions
+                 where game_id = g.id and round = g.round and phase = g.status and actor = v_me),
+      'investigations', case when v_in and me.role = 'police' then
+          (select coalesce(jsonb_agg(jsonb_build_object('round', round, 'target', target,
+              'is_mafia', (result->>'is_mafia')::boolean) order by round), '[]'::jsonb)
+           from mafia_actions where game_id = g.id and phase = 'night' and actor = v_me)
+        else '[]'::jsonb end),
+    'mafia_picks', case when v_in and me.role = 'mafia' and g.status = 'night' then
+        (select coalesce(jsonb_agg(jsonb_build_object('actor', a.actor, 'target', a.target)), '[]'::jsonb)
+         from mafia_actions a join mafia_players p on p.game_id = a.game_id and p.member_id = a.actor
+         where a.game_id = g.id and a.round = g.round and a.phase = 'night' and p.role = 'mafia')
+      else null end
+  );
+end $$;
+
+-- 밑줄로 시작하는 내부 함수는 앱에서 직접 부를 수 없게 막는다
+revoke execute on function public._me(uuid) from public, anon, authenticated;
+revoke execute on function public._is_host(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public._event(uuid) from public, anon, authenticated;
+revoke execute on function public._poll_json(public.polls, uuid) from public, anon, authenticated;
+revoke execute on function public._mafia_winner(uuid) from public, anon, authenticated;
+revoke execute on function public._mafia_resolve(uuid) from public, anon, authenticated;
+
+notify pgrst, 'reload schema';

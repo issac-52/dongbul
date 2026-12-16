@@ -1,0 +1,68 @@
+<script setup>
+import { inject, computed } from 'vue'
+import { showToast } from 'vant'
+import { copyText } from '../store.js'
+import DrawResult from './DrawResult.vue'
+
+const g = inject('group')
+const link = computed(() => `${location.origin}${location.pathname}#/?code=${g.group.code}`)
+const giftDone = computed(() => g.members.filter(m => m.has_gift).length)
+const top = computed(() => g.members.map(m => ({ ...m, total: g.score(m.id) })).filter(m => m.total !== 0).sort((a, b) => b.total - a.total).slice(0, 3))
+const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
+async function share() {
+  const text = `동불 ${g.event.name} 입장 링크\n${link.value}\n(입장 코드 ${g.group.code})`
+  if (navigator.share) { try { await navigator.share({ text }); return } catch {} }
+  showToast((await copyText(text)) ? '초대 링크를 복사했어요' : '복사하지 못했어요')
+}
+</script>
+
+<template>
+  <main class="page">
+    <p class="sub">{{ g.me.name }}, 어서 와</p>
+    <h1 class="hero">{{ g.event.name }}</h1>
+    <p class="lead">{{ g.members.length }}명이 들어와 있어요.</p>
+
+    <div class="box">
+      <div class="people">
+        <div v-for="m in g.members" :key="m.id" class="person" :class="{ me: m.id === g.me.id }">
+          <div class="avatar" aria-hidden="true">{{ m.name.slice(0, 1) }}</div>
+          <div class="nm">{{ m.name }}</div>
+          <div class="mark">{{ m.id === g.group.host_member_id ? '방장' : '' }}</div>
+        </div>
+      </div>
+      <van-button plain type="primary" block icon="share-o" style="margin-top: 8px" @click="share">친구 초대 링크 보내기</van-button>
+    </div>
+
+    <section class="section">
+      <van-grid :column-num="3" :border="false" clickable style="border-radius: 16px; overflow: hidden">
+        <van-grid-item icon="medal-o" text="점수판" :to="`/g/${g.id}/scores`" />
+        <van-grid-item icon="bell" text="퀴즈 버저" :to="`/g/${g.id}/buzzer`" :dot="g.buzzerOpen" />
+        <van-grid-item icon="bar-chart-o" text="투표" :to="`/g/${g.id}/poll`" :dot="g.pollOpen" />
+        <van-grid-item icon="fire-o" text="마피아" :to="`/g/${g.id}/mafia`" :dot="mafiaOn" />
+        <van-grid-item icon="aim" text="랜덤 뽑기" :to="`/g/${g.id}/draw`" />
+        <van-grid-item icon="gift-o" text="선물" :to="`/g/${g.id}/gift`" :badge="giftDone || ''" />
+      </van-grid>
+    </section>
+
+    <section v-if="top.length" class="section">
+      <h2 class="section-title">지금 순위</h2>
+      <van-cell-group inset>
+        <van-cell v-for="(m, i) in top" :key="m.id" :title="`${i + 1}위 ${m.name}`" :value="`${m.total}점`" :to="`/g/${g.id}/scores`" />
+      </van-cell-group>
+    </section>
+
+    <section v-if="g.draws.length" class="section">
+      <h2 class="section-title">방금 뽑은 것</h2>
+      <div class="box">
+        <div class="row"><strong class="grow">{{ g.draws[0].title }}</strong><span class="sub">{{ g.name(g.draws[0].member_id) }}</span></div>
+        <DrawResult :result="g.draws[0].result" />
+      </div>
+    </section>
+
+    <section v-if="g.me.is_host" class="section">
+      <van-cell-group inset>
+        <van-cell title="방장 도구" label="선물 공개, 점수 권한, 다음 모임 열기" icon="setting-o" is-link :to="`/g/${g.id}/host`" />
+      </van-cell-group>
+    </section>
+  </main>
+</template>
