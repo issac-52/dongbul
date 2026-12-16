@@ -1,7 +1,8 @@
 <script setup>
-import { inject, ref } from 'vue'
+import { inject, ref, reactive, computed } from 'vue'
 import { showConfirmDialog, showToast } from 'vant'
 import { rpc } from '../api.js'
+import { copyText } from '../store.js'
 import { josa } from '../lib/josa.js'
 
 const g = inject('group')
@@ -12,6 +13,35 @@ const seed = () => run(async () => {
   const n = await rpc('seed_members', { p_group: g.id, p_names: seedNames.value.split('\n'), p_pin: SEED_PIN })
   showToast(n ? `${n}명을 넣었어요` : '새로 넣을 이름이 없어요')
 })
+
+// 멤버 관리
+const edit = reactive({ show: false, id: null, name: '', pin: '' })
+const editing = computed(() => g.members.find(m => m.id === edit.id))
+function openEdit(m) { Object.assign(edit, { show: true, id: m.id, name: m.name, pin: '' }); error.value = '' }
+const editValid = computed(() => edit.name.trim() && (!edit.pin || /^\d{4}$/.test(edit.pin)) && (edit.name.trim() !== editing.value?.name || !!edit.pin))
+const saveEdit = () => run(async () => {
+  const name = edit.name.trim()
+  await rpc('member_edit', { p_group: g.id, p_member: edit.id, p_name: name !== editing.value.name ? name : null, p_pin: edit.pin || null })
+  edit.show = false; showToast('바꿨어요')
+})
+async function removeMember() {
+  const m = editing.value
+  try {
+    await showConfirmDialog({ title: `${m.name} 내보내기`, message: `${josa(m.name, '은/는')} 멤버 목록에서 빠지고, 그 폰에서는 이 모임을 더 볼 수 없어요. 지금까지 받은 점수는 기록에 남아요. 아직 안 연 선물은 지워져요.`, confirmButtonText: '내보내기', cancelButtonText: '취소' })
+  } catch { return }
+  await run(async () => { await rpc('member_remove', { p_group: g.id, p_member: m.id }); edit.show = false; showToast(`${josa(m.name, '을/를')} 내보냈어요`) })
+}
+async function giveHost() {
+  const m = editing.value
+  try {
+    await showConfirmDialog({ title: `${m.name}에게 방장 넘기기`, message: `넘기면 나는 일반 멤버가 되고, 이 화면을 더 쓸 수 없어요. 다시 방장이 되려면 ${josa(m.name, '이/가')} 넘겨 줘야 해요.`, confirmButtonText: '넘기기', cancelButtonText: '취소' })
+  } catch { return }
+  await run(async () => { await rpc('host_transfer', { p_group: g.id, p_member: m.id }); edit.show = false; showToast(`이제 ${josa(m.name, '이/가')} 방장이에요`) })
+}
+
+// TV 화면
+const tvLink = computed(() => `${location.origin}${location.pathname}#/tv?code=${g.group.code}`)
+const copyTv = async () => showToast((await copyText(tvLink.value)) ? 'TV 화면 주소를 복사했어요' : '복사하지 못했어요')
 
 async function run(fn) {
   error.value = ''; busy.value = true
@@ -54,6 +84,26 @@ async function openNext() {
       </div>
 
       <section class="section">
+        <h2 class="section-title">TV 화면</h2>
+        <div class="box">
+          <p>TV에 연결한 노트북에서 아래 주소를 열면 순위, 버저 순서, 퀴즈 문제, 사진, 투표 결과가 크게 나와요. 이름을 넣을 필요가 없고 멤버 수에도 안 잡혀요.</p>
+          <p class="num" style="margin-top: 8px; font-weight: 700; word-break: break-all">{{ tvLink }}</p>
+          <div class="row" style="margin-top: 12px">
+            <van-button class="grow" plain type="primary" icon="link-o" @click="copyTv">주소 복사</van-button>
+            <van-button class="grow" plain icon="tv-o" :to="`/tv?code=${g.group.code}`">이 기기에서 열기</van-button>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">멤버 관리 <span style="font-weight: 400">{{ g.members.length }}명</span></h2>
+        <van-cell-group inset>
+          <van-cell v-for="m in g.members" :key="m.id" :title="m.name" :value="m.id === g.me.id ? '나 (방장)' : ''" is-link @click="openEdit(m)" />
+        </van-cell-group>
+        <p class="sub" style="margin: 8px 4px 0">이름을 누르면 이름과 비밀번호를 바꾸거나, 내보내거나, 방장을 넘길 수 있어요.</p>
+      </section>
+
+      <section class="section">
         <h2 class="section-title">다음 모임 열기</h2>
         <van-cell-group inset>
           <van-field v-model="nextName" label="모임 이름" placeholder="예: 신년회" maxlength="20" />
@@ -63,7 +113,7 @@ async function openNext() {
       </section>
 
       <section class="section">
-        <h2 class="section-title">멤버 미리 넣기 <span style="font-weight: 400">지금 {{ g.members.length }}명</span></h2>
+        <h2 class="section-title">멤버 미리 넣기</h2>
         <van-cell-group inset>
           <van-field v-model="seedNames" label="이름" type="textarea" rows="3" autosize placeholder="한 줄에 한 명씩" />
         </van-cell-group>
@@ -78,5 +128,22 @@ async function openNext() {
         </van-cell-group>
       </section>
     </template>
+
+    <van-popup v-model:show="edit.show" position="bottom" round safe-area-inset-bottom closeable>
+      <div v-if="editing" style="padding: 22px 16px 20px">
+        <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 12px">{{ editing.name }}</h2>
+        <van-cell-group inset style="border: 1px solid var(--line)">
+          <van-field v-model="edit.name" label="이름" maxlength="10" />
+          <van-field v-model="edit.pin" label="새 비밀번호" type="digit" maxlength="4" placeholder="숫자 4자리 (안 바꾸면 비워 두기)" />
+        </van-cell-group>
+        <p class="sub" style="margin: 8px 4px 0">비밀번호를 잊어버린 친구는 여기서 새로 정해 주면 돼요.</p>
+        <p v-if="error" class="err" role="alert" style="margin: 8px 4px 0">{{ error }}</p>
+        <van-button type="primary" size="large" :loading="busy" :disabled="!editValid" style="margin-top: 14px" @click="saveEdit">저장</van-button>
+        <div v-if="editing.id !== g.me.id" class="row" style="margin-top: 10px">
+          <van-button class="grow" plain :disabled="busy" @click="giveHost">방장 넘기기</van-button>
+          <van-button class="grow" plain type="danger" :disabled="busy" @click="removeMember">내보내기</van-button>
+        </div>
+      </div>
+    </van-popup>
   </main>
 </template>

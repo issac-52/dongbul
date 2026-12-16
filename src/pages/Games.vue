@@ -21,6 +21,9 @@ const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
       <van-cell title="동시 퀴즈" label="모두 자기 폰에 답을 적고, 사회자가 공개하면 한 번에 열려요." icon="edit" is-link :to="`/g/${g.id}/quiz`" center>
         <template #value><van-tag v-if="g.quizOn" type="danger" round>열림</van-tag></template>
       </van-cell>
+      <van-cell title="노래 퀴즈" label="사회자 폰에서 노래를 몇 초만 틀어요. 아는 사람이 먼저 버저를 눌러요." icon="music-o" is-link :to="`/g/${g.id}/song`" center>
+        <template #value><van-tag v-if="g.songOn" type="danger" round>열림</van-tag></template>
+      </van-cell>
     </van-cell-group>
     <p class="sub" style="margin: 10px 4px 0">한 명만 먼저 맞히는 퀴즈는 아래 탭의 "버저"를 쓰면 돼요.</p>
   </main>

@@ -344,4 +344,126 @@ for (let gameNo = 0; gameNo < 60; gameNo++) {
 const gid = await call(users[0], 'mafia_start', { p_group: g.group_id, p_members: ids, p_mafia: 2, p_doctor: true, p_police: true, p_discuss: 60 })
 await call(users[0], 'mafia_abort', { p_game: gid })
 assert.equal((await call(users[3], 'mafia_state', { p_group: g.group_id })).game.winner, 'aborted')
+
+// 노래 퀴즈: 영상 주소와 구간은 사회자만 본다. 버저는 누른 순서대로, 사회자는 못 누른다.
+{
+  await rejects(call(users[1], 'sq_create', { ...G, p_mc: ids[1] }), /방장만/)
+  const sq = await call(users[0], 'sq_create', { ...G, p_mc: ids[2] })
+  assert.equal((await call(users[5], 'get_state', G)).song_on, true)
+  await rejects(call(users[3], 'sq_add', { p_quiz: sq, p_video: 'dQw4w9WgXcQ', p_start: 10, p_dur: 5, p_answer: 'a' }), /사회자만/)
+  await rejects(call(users[2], 'sq_add', { p_quiz: sq, p_video: 'https://x', p_start: 10, p_dur: 5, p_answer: 'a' }), /유튜브 주소/)
+  await rejects(call(users[2], 'sq_control', { p_quiz: sq, p_action: 'start' }), /곡을 먼저/)
+  const i1 = await call(users[2], 'sq_add', { p_quiz: sq, p_video: 'dQw4w9WgXcQ', p_start: 43, p_dur: 5, p_answer: '첫 곡' })
+  await call(users[2], 'sq_add', { p_quiz: sq, p_video: 'aaaaaaaaaaa', p_start: -5, p_dur: 999, p_answer: '둘째 곡' })
+  const i3 = await call(users[2], 'sq_add', { p_quiz: sq, p_video: 'bbbbbbbbbbb', p_start: 0, p_dur: 3, p_answer: '' })
+  let v = await call(users[2], 'sq_state', G)
+  assert.equal(v.items.length, 3); assert.equal(v.items[1].start_sec, 0); assert.equal(v.items[1].dur_sec, 60)
+  assert.equal((await call(users[4], 'sq_state', G)).items, null)
+  await call(users[2], 'sq_remove', { p_item: i3 })
+  await rejects(call(users[4], 'sq_buzz', G), /진행 중이 아니/)
+  await call(users[2], 'sq_control', { p_quiz: sq, p_action: 'start' })
+  await rejects(call(users[2], 'sq_remove', { p_item: i1 }), /시작한 뒤/)
+  v = await call(users[4], 'sq_state', G)
+  assert.equal(v.quiz.current, 1); assert.equal(v.quiz.total, 2); assert.equal(v.item.video_id, null); assert.equal(v.item.answer, null); assert.equal(v.item.start_sec, null)
+  v = await call(users[2], 'sq_state', G)
+  assert.equal(v.item.video_id, 'dQw4w9WgXcQ'); assert.equal(v.item.start_sec, 43); assert.equal(v.item.answer, '첫 곡')
+  await call(users[2], 'sq_control', { p_quiz: sq, p_action: 'play' })
+  await rejects(call(users[2], 'sq_buzz', G), /사회자는/)
+  await call(users[4], 'sq_buzz', G); await call(users[5], 'sq_buzz', G); await call(users[4], 'sq_buzz', G)
+  v = await call(users[5], 'sq_state', G)
+  assert.deepEqual(v.buzzes.map(b => b.member_id), [ids[4], ids[5]]); assert.equal(v.me_buzzed, true); assert.equal(v.quiz.plays, 1)
+  await rejects(call(users[5], 'sq_wrong', { p_quiz: sq, p_member: ids[4] }), /사회자만/)
+  await call(users[2], 'sq_wrong', { p_quiz: sq, p_member: ids[4] })
+  assert.equal((await call(users[5], 'sq_state', G)).buzzes[0].wrong, true)
+  await call(users[2], 'sq_control', { p_quiz: sq, p_action: 'answer' })
+  assert.equal((await call(users[6], 'sq_state', G)).item.answer, '첫 곡')
+  await rejects(call(users[6], 'sq_buzz', G), /이미 정답/)
+  await rejects(call(users[0], 'sq_control', { p_quiz: sq, p_action: 'next' }), /사회자만/)
+  assert.equal((await call(users[0], 'sq_state', G)).item.video_id, null)   // 방장도 사회자가 아니면 영상을 못 본다
+  await call(users[2], 'sq_control', { p_quiz: sq, p_action: 'next' })
+  v = await call(users[5], 'sq_state', G)
+  assert.equal(v.quiz.current, 2); assert.equal(v.buzzes.length, 0); assert.equal(v.me_buzzed, false); assert.equal(v.quiz.answer_shown, false); assert.equal(v.quiz.plays, 0)
+  await call(users[5], 'sq_buzz', G); await call(users[2], 'sq_control', { p_quiz: sq, p_action: 'clear' })
+  assert.equal((await call(users[5], 'sq_state', G)).buzzes.length, 0)
+  await call(users[2], 'sq_control', { p_quiz: sq, p_action: 'next' })
+  assert.equal((await call(users[5], 'sq_state', G)).quiz.current, 2)
+  await rejects(call(users[5], 'sq_control', { p_quiz: sq, p_action: 'end' }), /사회자만/)
+  await call(users[0], 'sq_control', { p_quiz: sq, p_action: 'end' })        // 끝내기는 방장도 할 수 있다
+  assert.equal((await call(users[5], 'sq_state', G)).quiz, null)
+  assert.equal((await db.query('select count(*)::int n from song_quiz_items')).rows[0].n, 0)
+}
+
+// TV 화면: 코드만으로 관전 접속. 멤버 목록과 게임에는 끼지 않고, 숨겨진 정보는 못 본다.
+{
+  const tv = randomUUID()
+  await rejects(call(tv, 'tv_join', { p_code: '00000x' }), /입장 코드/)
+  const t = await call(tv, 'tv_join', { p_code: g.code })
+  assert.equal((await call(tv, 'tv_join', { p_code: g.code })).member_id, t.member_id)
+  let s = await call(tv, 'get_state', G)
+  assert.equal(s.me.tv, true); assert.equal(s.members.some(m => m.id === t.member_id), false)
+  const before = (await call(users[0], 'get_state', G)).members.length
+  assert.equal(s.members.length, before)
+  await rejects(call(users[0], 'mafia_start', { p_group: g.group_id, p_members: [ids[0], ids[1], ids[2], t.member_id], p_mafia: 1, p_doctor: false, p_police: false, p_discuss: 60 }), /4명 이상/)
+  await rejects(call(users[0], 'pq_create', { ...G, p_mc: t.member_id }), /멤버 중에서/)
+  const mg = await call(users[0], 'mafia_start', { p_group: g.group_id, p_members: ids, p_mafia: 2, p_doctor: true, p_police: true, p_discuss: 60 })
+  const ms = await call(tv, 'mafia_state', G)
+  assert.equal(ms.players.length, 10); assert.equal(ms.players.filter(p => p.role).length, 0); assert.equal(ms.mafia_picks, null)
+  await call(users[0], 'mafia_abort', { p_game: mg })
+  // 이미 멤버인 기기는 TV 주소로 들어와도 그 멤버 그대로
+  assert.equal((await call(users[4], 'tv_join', { p_code: g.code })).member_id, ids[4])
+  // TV로 쓰던 기기가 이름을 넣고 입장하면 관전 자리는 없어진다
+  const j = await call(tv, 'join_group', { p_code: g.code, p_name: 'TV', p_pin: '1111' })
+  assert.notEqual(j.member_id, t.member_id)
+  s = await call(tv, 'get_state', G); assert.equal(s.me.tv, false); assert.equal(s.members.length, before + 1)
+  assert.equal((await db.query('select count(*)::int n from members where tv')).rows[0].n, 0)
+  for (let i = 0; i < 7; i++) await call(randomUUID(), 'tv_join', { p_code: g.code })
+  assert.equal((await db.query('select count(*)::int n from members where tv')).rows[0].n, 5)
+  ids.push(j.member_id); users.push(tv)
+}
+
+// 멤버 관리: 이름·비밀번호 바꾸기, 내보내기, 방장 넘기기
+{
+  await rejects(call(users[1], 'member_edit', { ...G, p_member: ids[2], p_name: '바꿈', p_pin: null }), /방장만/)
+  await rejects(call(users[0], 'member_edit', { ...G, p_member: ids[2], p_name: names[1], p_pin: null }), /이미 있는 이름/)
+  await rejects(call(users[0], 'member_edit', { ...G, p_member: ids[2], p_name: '  ', p_pin: null }), /이름을 입력/)
+  await rejects(call(users[0], 'member_edit', { ...G, p_member: ids[2], p_name: null, p_pin: '12' }), /숫자 4자리/)
+  await call(users[0], 'member_edit', { ...G, p_member: ids[2], p_name: '준호짱', p_pin: '7777' })
+  await call(users[1], 'member_edit', { ...G, p_member: ids[1], p_name: '민수형', p_pin: null })      // 자기 이름은 누구나
+  let s = await call(users[3], 'get_state', G)
+  assert.equal(s.members.find(m => m.id === ids[2]).name, '준호짱'); assert.equal(s.members.find(m => m.id === ids[1]).name, '민수형')
+  const dev = randomUUID()
+  await rejects(call(dev, 'join_group', { p_code: g.code, p_name: '준호짱', p_pin: '0002' }), /이미 있는 이름/)
+  assert.equal((await call(dev, 'join_group', { p_code: g.code, p_name: '준호짱', p_pin: '7777' })).member_id, ids[2]); users[2] = dev
+
+  // 내보내기
+  await call(users[0], 'new_event', { ...G, p_name: '관리 테스트' })
+  await call(users[0], 'add_scores', { ...G, p_members: [ids[9], ids[8]], p_points: 3, p_reason: 't' })
+  await call(users[9], 'gift_add', { ...G, p_title: '안 연 선물', p_hint: '', p_photo: null })
+  await call(users[0], 'teams_set', { ...G, p_teams: [{ name: 'A', member_ids: [ids[9], ids[8]] }, { name: 'B', member_ids: [ids[7]] }] })
+  await rejects(call(users[1], 'member_remove', { ...G, p_member: ids[9] }), /방장만/)
+  await rejects(call(users[0], 'member_remove', { ...G, p_member: ids[0] }), /방장을 넘겨/)
+  const n0 = s.members.length
+  await call(users[0], 'member_remove', { ...G, p_member: ids[9] })
+  await rejects(call(users[0], 'member_remove', { ...G, p_member: ids[9] }), /찾을 수 없/)
+  await rejects(call(users[9], 'get_state', G), /멤버가 아니/)
+  s = await call(users[0], 'get_state', G)
+  assert.equal(s.members.length, n0 - 1); assert.equal(s.former.find(m => m.id === ids[9]).name, names[9])
+  assert.equal(s.scores.find(x => x.member_id === ids[9]).total, 3)                      // 점수 기록은 남는다
+  assert.equal(s.gifts.length, 0); assert.deepEqual(s.teams[0].member_ids, [ids[8]])
+  await rejects(call(users[0], 'add_scores', { ...G, p_members: [ids[9]], p_points: 1, p_reason: '' }), /./)
+  await rejects(call(users[0], 'qz_create', { ...G, p_mc: ids[9] }), /멤버 중에서/)
+  // 같은 이름으로 새로 들어올 수 있고, 내보내진 기기도 새 멤버로 다시 들어올 수 있다
+  const again = await call(users[9], 'join_group', { p_code: g.code, p_name: names[9], p_pin: '4321' })
+  assert.notEqual(again.member_id, ids[9])
+  s = await call(users[9], 'get_state', G); assert.equal(s.members.length, n0); assert.equal(s.me.id, again.member_id)
+
+  // 방장 넘기기
+  await rejects(call(users[1], 'host_transfer', { ...G, p_member: ids[1] }), /방장만/)
+  await rejects(call(users[0], 'host_transfer', { ...G, p_member: ids[9] }), /찾을 수 없/)
+  await call(users[0], 'host_transfer', { ...G, p_member: ids[1] })
+  assert.equal((await call(users[1], 'get_state', G)).me.is_host, true); assert.equal((await call(users[0], 'get_state', G)).me.is_host, false)
+  await rejects(call(users[0], 'end_event', G), /방장만/)
+  await call(users[1], 'member_remove', { ...G, p_member: ids[0] })                       // 예전 방장도 내보낼 수 있다
+  await rejects(call(users[0], 'get_state', G), /멤버가 아니/)
+}
 console.log('DB 테스트 통과. 60판 결과:', wins)

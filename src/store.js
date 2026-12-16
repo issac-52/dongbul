@@ -29,16 +29,16 @@ export function usePoll(fn, ms) {
 
 export function createGroupStore(groupId) {
   const store = reactive({
-    id: groupId, loaded: false, error: '', group: null, event: null, me: null, members: [], gifts: [], teams: [], teamLog: [],
-    draws: [], scores: [], scoreLog: [], past: [], mafia: null, buzzerOpen: false, pollOpen: false, liarOn: false, photoOn: false, quizOn: false,
+    id: groupId, loaded: false, error: '', group: null, event: null, me: null, members: [], former: [], gifts: [], teams: [], teamLog: [],
+    draws: [], scores: [], scoreLog: [], past: [], mafia: null, buzzerOpen: false, pollOpen: false, liarOn: false, photoOn: false, quizOn: false, songOn: false,
     score(id) { return store.scores.find(x => x.member_id === id)?.total ?? 0 },
-    name(id) { return store.members.find(m => m.id === id)?.name ?? '?' },
+    name(id) { return (store.members.find(m => m.id === id) ?? store.former.find(m => m.id === id))?.name ?? '?' },
     async refresh() {
       try {
         const s = await rpc('get_state', { p_group: groupId })
-        Object.assign(store, { group: s.group, event: s.event, me: s.me, members: s.members, gifts: s.gifts, teams: s.teams, teamLog: s.team_log,
+        Object.assign(store, { group: s.group, event: s.event, me: s.me, members: s.members, former: s.former ?? [], gifts: s.gifts, teams: s.teams, teamLog: s.team_log,
           draws: s.draws, scores: s.scores, scoreLog: s.score_log, past: s.past, mafia: s.mafia,
-          buzzerOpen: s.buzzer_open, pollOpen: s.poll_open, liarOn: s.liar_on, photoOn: s.photo_on, quizOn: s.quiz_on, loaded: true, error: '' })
+          buzzerOpen: s.buzzer_open, pollOpen: s.poll_open, liarOn: s.liar_on, photoOn: s.photo_on, quizOn: s.quiz_on, songOn: s.song_on, loaded: true, error: '' })
       } catch (e) { store.error = e.message; throw e }
     },
   })

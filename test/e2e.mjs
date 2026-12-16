@@ -16,6 +16,7 @@ const pages = []
 const errors = []
 for (const n of names) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+  await ctx.route(/youtube\.com/, r => r.abort())
   const page = await ctx.newPage()
   page.on('pageerror', e => errors.push(`${n}: ${e.message}`))
   page.on('console', m => { if (m.type() === 'error' && !m.text().includes('Failed to load resource')) errors.push(`${n} console: ${m.text()}`) })
@@ -56,6 +57,15 @@ for (let i = 1; i < names.length; i++) {
   await p.getByText('이미 있는 이름이에요').waitFor()
   await ctx.close()
 }
+// 2b. TV 화면: 코드만으로 들어오고 멤버 수에는 안 잡힌다
+const tvCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+const tv = await tvCtx.newPage()
+tv.on('pageerror', e => errors.push(`TV: ${e.message}`))
+tv.on('console', m => { if (m.type() === 'error' && !m.text().includes('Failed to load resource')) errors.push(`TV console: ${m.text()}`) })
+await tv.goto(`${BASE}#/tv?code=${code}`)
+await tv.getByText(`${names.length}명이 들어와 있어요`).waitFor()
+await tv.getByRole('button', { name: /화면 켜기/ }).click()
+await tv.screenshot({ path: `${SHOTS}/20-tv-idle.png` })
 await host.reload(); await host.waitForSelector('.people')
 assert.equal(await host.locator('.person').count(), names.length)
 
@@ -260,6 +270,50 @@ await viewerPage.getByText('방장이 사진 퀴즈를 만들면').waitFor({ tim
   await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByText('퀴즈 1번').waitFor()
 }
 
+// 7b. 노래 퀴즈: 사회자만 영상과 정답을 보고, 나머지는 버저를 누른다
+{
+  const mcp = pages[0], a = pages[1], b = pages[2]
+  for (const p of [mcp, a, b]) await p.goto(`${BASE}#/g/${gid}/song`)
+  await mcp.getByRole('button', { name: '노래 퀴즈 만들기' }).click()
+  await mcp.getByRole('heading', { name: '곡 넣는 중' }).waitFor()
+  await mcp.getByText('유튜브에 연결하지 못했어요').waitFor()
+  await mcp.getByPlaceholder('공유 주소 붙여 넣기').fill('노래 제목')
+  await mcp.getByText('유튜브 주소를 알아볼 수 없어요').waitFor()
+  assert.ok(await mcp.getByRole('button', { name: '곡 넣기' }).isDisabled())
+  await mcp.getByPlaceholder('공유 주소 붙여 넣기').fill('https://youtu.be/dQw4w9WgXcQ?t=43')
+  assert.equal(await mcp.getByPlaceholder('예: 1:05 (비우면 처음부터)').inputValue(), '0:43')
+  await mcp.getByPlaceholder('가수 - 제목').fill('릭 애슬리 - Never Gonna Give You Up')
+  await mcp.getByRole('button', { name: '곡 넣기' }).click()
+  await mcp.getByText('0:43부터 5초').waitFor()
+  await mcp.getByPlaceholder('공유 주소 붙여 넣기').fill('https://www.youtube.com/watch?v=aaaaaaaaaaa')
+  await mcp.getByPlaceholder('예: 1:05 (비우면 처음부터)').fill('1:05')
+  await mcp.getByRole('button', { name: '곡 넣기' }).click()
+  await mcp.getByText('1:05부터 5초').waitFor(); await shot(mcp, '21-song-setup')
+  await a.getByText('곡을 넣고 있어요').waitFor()
+  await mcp.getByRole('button', { name: '2곡으로 시작' }).click()
+  await mcp.getByRole('heading', { name: '1번 곡' }).waitFor()
+  await mcp.getByText('릭 애슬리 - Never Gonna Give You Up').waitFor()
+  await a.getByRole('button', { name: '버저 누르기' }).waitFor({ timeout: 8000 })
+  assert.equal(await a.getByText('릭 애슬리').count(), 0); assert.equal(await a.locator('.player').count(), 0)
+  await a.getByRole('button', { name: '버저 누르기' }).dispatchEvent('pointerdown')
+  await a.getByText('1번째').waitFor()
+  await b.getByRole('button', { name: '버저 누르기' }).dispatchEvent('pointerdown'); await b.getByText('2번째').waitFor()
+  await mcp.getByText(`${names[1]}가 답할 차례`).waitFor({ timeout: 8000 }); await shot(mcp, '22-song-mc')
+  await tv.getByText(`${names[1]}가 답할 차례`).waitFor({ timeout: 8000 }); await tv.screenshot({ path: `${SHOTS}/23-tv-song.png` })
+  assert.equal(await tv.getByText('릭 애슬리').count(), 0)
+  await mcp.getByRole('button', { name: '오답' }).click()
+  await b.getByText(`${names[2]}가 답할 차례`).waitFor({ timeout: 8000 }); await shot(b, '24-song-player')
+  await mcp.getByRole('button', { name: '정답 공개' }).click()
+  await a.getByText('릭 애슬리 - Never Gonna Give You Up').waitFor({ timeout: 8000 })
+  await tv.getByText('릭 애슬리 - Never Gonna Give You Up').waitFor({ timeout: 8000 })
+  await mcp.getByRole('button', { name: '다음 곡' }).click()
+  await a.getByRole('heading', { name: '2번 곡' }).waitFor({ timeout: 8000 })
+  await a.getByRole('button', { name: '버저 누르기' }).waitFor()
+  await mcp.getByRole('button', { name: '노래 퀴즈 끝내기' }).click(); await mcp.getByRole('button', { name: '끝내기', exact: true }).click()
+  await a.getByText('방장이 노래 퀴즈를 만들면').waitFor({ timeout: 8000 })
+  await tv.getByText('지금 순위').waitFor({ timeout: 8000 }); await tv.screenshot({ path: `${SHOTS}/25-tv-board.png` })
+}
+
 // 8. 마피아 한 판
 for (const p of pages) await p.goto(`${BASE}#/g/${gid}/mafia`)
 await host.getByRole('button', { name: '역할 나누고 시작' }).click()
@@ -269,6 +323,8 @@ for (const p of pages) roles.push(await p.locator('.role-name').innerText())
 console.log('역할:', roles.join(' '))
 assert.equal(roles.filter(r => r === '마피아').length, 2)
 assert.equal(roles.filter(r => r === '의사').length, 1); assert.equal(roles.filter(r => r === '경찰').length, 1)
+await tv.getByText('1번째 밤').waitFor({ timeout: 8000 }); await sleep(800); await tv.screenshot({ path: `${SHOTS}/26-tv-mafia.png` })
+assert.equal(await tv.locator('.players li').count(), names.length)
 // 꾹 누르기 전에는 앞면이 안 보인다
 const mi = roles.indexOf('마피아')
 await shot(pages[mi], '11-mafia-night')
@@ -333,6 +389,30 @@ await host.getByText('지난 모임').waitFor()
 await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByRole('heading', { name: '신년회 점수판' }).waitFor(); await np.locator('.van-cell', { hasText: '송년회' }).waitFor()
 assert.equal(await np.locator('.rank-row strong', { hasText: /^0점$/ }).count(), names.length)
 await shot(np, '17-scores-next-event')
+
+// 11. 멤버 관리: 이름 바꾸기, 내보내기, 방장 넘기기
+{
+  await host.goto(`${BASE}#/g/${gid}/host`)
+  await host.getByText('멤버 관리').waitFor()
+  await host.locator('.van-cell', { hasText: names[6] }).click()
+  await host.locator('.van-popup input').first().fill('현우형')
+  await host.getByRole('button', { name: '저장' }).click()
+  await host.locator('.van-cell', { hasText: '현우형' }).waitFor(); await shot(host, '27-host-members')
+  await pages[6].goto(`${BASE}#/g/${gid}`); await pages[6].getByText('현우형, 어서 와').waitFor()
+  await host.locator('.van-cell', { hasText: names[5] }).click()
+  await host.getByRole('button', { name: '내보내기' }).click(); await shot(host, '28-host-remove')
+  await host.locator('.van-dialog').getByRole('button', { name: '내보내기' }).click()
+  await host.getByText(`${names[5]}을 내보냈어요`).waitFor()
+  await host.locator('.van-popup').first().waitFor({ state: 'hidden' })
+  assert.equal(await host.locator('.van-cell-group .van-cell', { hasText: names[5] }).count(), 0)
+  await pages[5].goto(`${BASE}#/g/${gid}`); await pages[5].getByText('이 기기는 지금 이 모임의 멤버가 아니에요').waitFor()
+  await host.locator('.van-cell', { hasText: names[1] }).click()
+  await host.getByRole('button', { name: '방장 넘기기' }).click()
+  await host.locator('.van-dialog').getByRole('button', { name: '넘기기' }).click()
+  await host.getByText('방장만 쓸 수 있는 화면이에요').waitFor()
+  await pages[1].goto(`${BASE}#/g/${gid}/host`); await pages[1].getByText('멤버 관리').waitFor()
+  await tv.getByText('지금 순위').or(tv.getByText('명이 들어와 있어요')).first().waitFor()
+}
 
 await browser.close()
 if (errors.length) { console.log('브라우저 오류:\n' + [...new Set(errors)].join('\n')); process.exit(1) }

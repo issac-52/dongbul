@@ -21,10 +21,14 @@ create table if not exists public.members (
   user_id uuid not null,
   name text not null,
   pin text not null,
-  created_at timestamptz not null default now(),
-  unique (group_id, name)
+  created_at timestamptz not null default now()
 );
 create index if not exists members_user_idx on public.members(user_id);
+-- removed_at: 방장이 내보낸 멤버(기록은 남는다). tv: TV 화면용 관전 접속(멤버 목록에 안 나온다).
+alter table public.members add column if not exists removed_at timestamptz;
+alter table public.members add column if not exists tv boolean not null default false;
+alter table public.members drop constraint if exists members_group_id_name_key;
+create unique index if not exists members_name_active on public.members(group_id, name) where removed_at is null and not tv;
 
 create table if not exists public.events (
   id uuid primary key default gen_random_uuid(),
@@ -237,6 +241,39 @@ create table if not exists public.quiz_answers (
   correct boolean,
   primary key (question_id, member_id)
 );
+-- 노래 퀴즈: 사회자가 유튜브 영상과 재생 구간을 넣어 두고, 사회자 폰에서만 그 구간을 튼다.
+create table if not exists public.song_quiz (
+  id bigserial primary key,
+  group_id uuid not null references public.groups(id) on delete cascade,
+  mc_member_id uuid not null references public.members(id) on delete cascade,
+  status text not null default 'setup' check (status in ('setup', 'playing')),
+  current int not null default 0,
+  answer_shown boolean not null default false,
+  plays int not null default 0,                 -- 지금 곡을 몇 번 틀었는지
+  played_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.song_quiz_items (
+  id bigserial primary key,
+  quiz_id bigint not null references public.song_quiz(id) on delete cascade,
+  video_id text not null,
+  start_sec int not null default 0,
+  dur_sec int not null default 5,
+  answer text,
+  ord int not null default 0
+);
+create table if not exists public.song_quiz_buzzes (
+  quiz_id bigint not null references public.song_quiz(id) on delete cascade,
+  ord int not null,
+  member_id uuid not null references public.members(id) on delete cascade,
+  at timestamptz not null default clock_timestamp(),
+  wrong boolean not null default false,
+  primary key (quiz_id, ord, member_id)
+);
+alter table public.song_quiz enable row level security;
+alter table public.song_quiz_items enable row level security;
+alter table public.song_quiz_buzzes enable row level security;
+
 alter table public.quiz_games enable row level security;
 alter table public.quiz_questions enable row level security;
 alter table public.quiz_answers enable row level security;
@@ -268,7 +305,7 @@ language plpgsql security definer set search_path = public as $$
 declare v uuid;
 begin
   if auth.uid() is null then raise exception '로그인이 필요해요'; end if;
-  select id into v from members where group_id = p_group and user_id = auth.uid();
+  select id into v from members where group_id = p_group and user_id = auth.uid() and removed_at is null;
   if v is null then raise exception '이 모임의 멤버가 아니에요'; end if;
   return v;
 end $$;
@@ -276,6 +313,12 @@ end $$;
 create or replace function public._is_host(p_group uuid, p_member uuid) returns boolean
 language sql security definer set search_path = public as $$
   select exists(select 1 from groups where id = p_group and host_member_id = p_member)
+$$;
+
+-- 게임에 넣거나 점수를 줄 수 있는 멤버인지(내보낸 멤버와 TV 화면은 제외)
+create or replace function public._active(p_group uuid, p_member uuid) returns boolean
+language sql security definer set search_path = public as $$
+  select exists(select 1 from members where id = p_member and group_id = p_group and removed_at is null and not tv)
 $$;
 
 create or replace function public._event(p_group uuid) returns uuid
@@ -315,21 +358,25 @@ begin
   select id into v_group from groups where code = trim(p_code);
   if v_group is null then raise exception '입장 코드가 맞지 않아요'; end if;
 
-  select * into m from members where group_id = v_group and name = trim(p_name);
+  select * into m from members where group_id = v_group and name = trim(p_name) and removed_at is null and not tv;
   if found then
     if m.pin <> p_pin then raise exception '이미 있는 이름이에요. 본인이면 처음 정한 비밀번호를 입력해 주세요'; end if;
-    if exists(select 1 from members where group_id = v_group and user_id = auth.uid() and id <> m.id) then
+    if exists(select 1 from members where group_id = v_group and user_id = auth.uid() and id <> m.id and removed_at is null and not tv) then
       raise exception '이 기기는 이미 다른 이름으로 들어와 있어요';
     end if;
+    delete from members where group_id = v_group and user_id = auth.uid() and tv;   -- TV로 쓰던 기기면 관전 자리를 비운다
     update members set user_id = auth.uid() where id = m.id;
     return jsonb_build_object('group_id', v_group, 'member_id', m.id);
   end if;
 
-  select id into v_member from members where group_id = v_group and user_id = auth.uid();
+  select id into v_member from members where group_id = v_group and user_id = auth.uid() and removed_at is null and not tv;
   if v_member is not null then
     return jsonb_build_object('group_id', v_group, 'member_id', v_member);
   end if;
-  if (select count(*) from members where group_id = v_group) >= 30 then raise exception '모임 정원이 찼어요'; end if;
+  if (select count(*) from members where group_id = v_group and removed_at is null and not tv) >= 30 then raise exception '모임 정원이 찼어요'; end if;
+  delete from members where group_id = v_group and user_id = auth.uid() and tv;
+  -- 내보내진 기기가 새 이름으로 다시 들어오면 예전 자리와 기기 연결을 끊는다
+  update members set user_id = gen_random_uuid() where group_id = v_group and user_id = auth.uid() and removed_at is not null;
   insert into members(group_id, user_id, name, pin) values (v_group, auth.uid(), trim(p_name), p_pin) returning id into v_member;
   return jsonb_build_object('group_id', v_group, 'member_id', v_member);
 end $$;
@@ -345,13 +392,77 @@ begin
   foreach v_name in array coalesce(p_names, '{}') loop
     v_name := left(trim(v_name), 10);
     continue when length(v_name) = 0;
-    continue when exists(select 1 from members where group_id = p_group and name = v_name);
-    if (select count(*) from members where group_id = p_group) >= 30 then raise exception '모임 정원이 찼어요'; end if;
+    continue when exists(select 1 from members where group_id = p_group and name = v_name and removed_at is null and not tv);
+    if (select count(*) from members where group_id = p_group and removed_at is null and not tv) >= 30 then raise exception '모임 정원이 찼어요'; end if;
     -- 적은 순서대로 보이도록 시각을 한 명씩 다르게 남긴다
     insert into members(group_id, user_id, name, pin, created_at) values (p_group, gen_random_uuid(), v_name, p_pin, clock_timestamp() + n * interval '1 millisecond');
     n := n + 1;
   end loop;
   return n;
+end $$;
+
+-- 방장: 멤버 이름이나 비밀번호를 바꾼다(null이면 그대로). 자기 이름과 비밀번호는 누구나 바꿀 수 있다.
+create or replace function public.member_edit(p_group uuid, p_member uuid, p_name text, p_pin text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_name text := left(trim(coalesce(p_name, '')), 10);
+begin
+  if p_member <> v_me and not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if not _active(p_group, p_member) then raise exception '멤버를 찾을 수 없어요'; end if;
+  if p_name is not null then
+    if length(v_name) = 0 then raise exception '이름을 입력해 주세요'; end if;
+    if exists(select 1 from members where group_id = p_group and name = v_name and id <> p_member and removed_at is null and not tv) then
+      raise exception '이미 있는 이름이에요';
+    end if;
+    update members set name = v_name where id = p_member;
+  end if;
+  if p_pin is not null then
+    if p_pin !~ '^[0-9]{4}$' then raise exception '비밀번호는 숫자 4자리예요'; end if;
+    update members set pin = p_pin where id = p_member;
+  end if;
+end $$;
+
+-- 방장: 멤버를 내보낸다. 지난 점수와 기록에는 이름이 남고, 그 기기는 더 이상 이 모임을 쓸 수 없다.
+create or replace function public.member_remove(p_group uuid, p_member uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if p_member = v_me then raise exception '방장은 내보낼 수 없어요. 먼저 방장을 넘겨 주세요'; end if;
+  if not _active(p_group, p_member) then raise exception '멤버를 찾을 수 없어요'; end if;
+  delete from team_members tm using teams t where tm.team_id = t.id and t.event_id = _event(p_group) and tm.member_id = p_member;
+  delete from gifts where member_id = p_member and event_id = _event(p_group) and opened_at is null;
+  update members set removed_at = now() where id = p_member;
+end $$;
+
+-- 방장: 방장을 다른 멤버에게 넘긴다
+create or replace function public.host_transfer(p_group uuid, p_member uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group);
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 할 수 있어요'; end if;
+  if not _active(p_group, p_member) then raise exception '멤버를 찾을 수 없어요'; end if;
+  update groups set host_member_id = p_member where id = p_group;
+end $$;
+
+-- TV 화면: 입장 코드만으로 관전용으로 들어온다. 이미 멤버인 기기는 그 멤버 그대로 본다.
+create or replace function public.tv_join(p_code text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_group uuid; v_member uuid;
+begin
+  if auth.uid() is null then raise exception '로그인이 필요해요'; end if;
+  select id into v_group from groups where code = trim(p_code);
+  if v_group is null then raise exception '입장 코드가 맞지 않아요'; end if;
+  select id into v_member from members where group_id = v_group and user_id = auth.uid() and removed_at is null;
+  if v_member is null then
+    -- 관전 자리는 5개까지. 넘으면 가장 오래된 자리를 넘겨받는다.
+    if (select count(*) from members where group_id = v_group and tv) >= 5 then
+      select id into v_member from members where group_id = v_group and tv order by created_at limit 1;
+      update members set user_id = auth.uid(), created_at = now() where id = v_member;
+    else
+      insert into members(group_id, user_id, name, pin, tv) values (v_group, auth.uid(), 'TV', '0000', true) returning id into v_member;
+    end if;
+  end if;
+  return jsonb_build_object('group_id', v_group, 'member_id', v_member);
 end $$;
 
 -- 방장: 다음 모임 회차를 연다. 지난 회차의 점수와 선물은 기록으로 남는다.
@@ -439,11 +550,14 @@ begin
   select jsonb_build_object(
     'group', jsonb_build_object('id', g.id, 'name', g.name, 'code', g.code, 'host_member_id', g.host_member_id),
     'event', jsonb_build_object('id', e.id, 'name', e.name, 'gifts_revealed', e.gifts_revealed, 'scores_open', e.scores_open, 'ended_at', e.ended_at),
-    'me', (select jsonb_build_object('id', id, 'name', name, 'is_host', id = g.host_member_id) from members where id = v_me),
+    'me', (select jsonb_build_object('id', id, 'name', name, 'is_host', id = g.host_member_id, 'tv', tv) from members where id = v_me),
     'members', (select coalesce(jsonb_agg(jsonb_build_object(
         'id', m.id, 'name', m.name,
         'has_gift', exists(select 1 from gifts x where x.member_id = m.id and x.event_id = e.id)
-      ) order by m.created_at, m.id), '[]'::jsonb) from members m where m.group_id = p_group),
+      ) order by m.created_at, m.id), '[]'::jsonb) from members m where m.group_id = p_group and m.removed_at is null and not m.tv),
+    -- 내보낸 멤버: 지난 기록에 이름을 보여 주는 데만 쓴다
+    'former', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'name', m.name)), '[]'::jsonb)
+               from members m where m.group_id = p_group and m.removed_at is not null),
     -- 열리기 전 선물은 힌트만 보인다. 누가 뭘 가져왔는지는 본인만 안다.
     'gifts', (select coalesce(jsonb_agg(jsonb_build_object(
         'id', x.id, 'opened', x.opened_at is not null, 'opened_at', x.opened_at, 'mine', x.member_id = v_me, 'hint', x.hint,
@@ -461,6 +575,7 @@ begin
     'liar_on', exists(select 1 from liar_games where group_id = p_group and status <> 'ended'),
     'photo_on', exists(select 1 from photo_quiz where group_id = p_group),
     'quiz_on', exists(select 1 from quiz_games where group_id = p_group),
+    'song_on', exists(select 1 from song_quiz where group_id = p_group),
     'draws', (select coalesce(jsonb_agg(d order by (d->>'id')::bigint desc), '[]'::jsonb) from (
         select jsonb_build_object('id', id, 'member_id', member_id, 'kind', kind, 'title', title,
           'result', result, 'created_at', created_at) d
@@ -564,7 +679,7 @@ begin
   if p_points is null or p_points = 0 or abs(p_points) > 1000 then raise exception '점수는 0이 아닌 값으로, 1000 이하여야 해요'; end if;
   insert into score_entries(event_id, member_id, points, reason, batch, created_by)
   select v_event, m.id, p_points, nullif(left(trim(coalesce(p_reason, '')), 40), ''), v_batch, v_me
-  from members m where m.group_id = p_group and m.id = any(p_members);
+  from members m where m.group_id = p_group and m.id = any(p_members) and m.removed_at is null and not m.tv;
   get diagnostics n = row_count;
   if n = 0 then raise exception '점수를 받을 사람을 골라 주세요'; end if;
   return v_batch;
@@ -690,7 +805,7 @@ begin
   v_me := _me(v_group);
   if p.status <> 'open' then raise exception '이미 마감된 투표예요'; end if;
   if p.kind = 'member' then
-    if not exists(select 1 from members where group_id = v_group and id::text = p_choice) then raise exception '멤버 중에서 골라 주세요'; end if;
+    if not exists(select 1 from members where group_id = v_group and id::text = p_choice and removed_at is null and not tv) then raise exception '멤버 중에서 골라 주세요'; end if;
   elsif not (p.options ? p_choice) then raise exception '선택지 중에서 골라 주세요';
   end if;
   insert into poll_votes(poll_id, member_id, choice) values (p_poll, v_me, p_choice)
@@ -749,7 +864,7 @@ begin
     insert into teams(event_id, name) values (v_event, coalesce(nullif(left(trim(t->>'name'), 12), ''), i || '팀')) returning id into v_team;
     insert into team_members(team_id, event_id, member_id)
     select v_team, v_event, m.id from members m
-    where m.group_id = p_group and m.id in (select x::uuid from jsonb_array_elements_text(t->'member_ids') x)
+    where m.group_id = p_group and m.removed_at is null and not m.tv and m.id in (select x::uuid from jsonb_array_elements_text(t->'member_ids') x)
     on conflict (event_id, member_id) do nothing;
   end loop;
 end $$;
@@ -794,7 +909,7 @@ declare v_me uuid := _me(p_group); ids uuid[]; n int; v_id bigint;
 begin
   if not _is_host(p_group, v_me) then raise exception '방장만 시작할 수 있어요'; end if;
   if length(trim(coalesce(p_word, ''))) = 0 then raise exception '제시어가 비어 있어요'; end if;
-  select array_agg(id order by random()) into ids from members where group_id = p_group and id = any(p_members);
+  select array_agg(id order by random()) into ids from members where group_id = p_group and id = any(p_members) and removed_at is null and not tv;
   n := coalesce(array_length(ids, 1), 0);
   if n < 3 then raise exception '3명 이상이어야 해요'; end if;
   if p_liars < 1 or p_liars * 2 >= n then raise exception '라이어 수가 너무 많거나 적어요'; end if;
@@ -867,7 +982,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_me uuid := _me(p_group); v_id bigint;
 begin
   if not _is_host(p_group, v_me) then raise exception '방장만 만들 수 있어요'; end if;
-  if not exists(select 1 from members where id = p_mc and group_id = p_group) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
+  if not _active(p_group, p_mc) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
   delete from photo_quiz where group_id = p_group;
   insert into photo_quiz(group_id, mc_member_id) values (p_group, p_mc) returning id into v_id;
   return v_id;
@@ -981,7 +1096,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_me uuid := _me(p_group); v_id bigint;
 begin
   if not _is_host(p_group, v_me) then raise exception '방장만 만들 수 있어요'; end if;
-  if not exists(select 1 from members where id = p_mc and group_id = p_group) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
+  if not _active(p_group, p_mc) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
   delete from quiz_games where group_id = p_group;
   insert into quiz_games(group_id, mc_member_id) values (p_group, p_mc) returning id into v_id;
   return v_id;
@@ -1115,6 +1230,141 @@ begin
          from quiz_questions where quiz_id = q.id) end);
 end $$;
 
+-- ───────────────────────── 노래 퀴즈 ─────────────────────────
+
+-- 영상 제목이 보이면 답을 알게 되니, 곡을 넣고 트는 것은 사회자만 한다. 방장은 끝내기만 할 수 있다.
+create or replace function public._sq_can(q song_quiz, p_me uuid) returns boolean
+language sql security definer set search_path = public as $$
+  select q.mc_member_id = p_me
+$$;
+
+-- 방장: 노래 퀴즈를 만들고 사회자를 정한다. 진행 중이던 노래 퀴즈는 지워진다.
+create or replace function public.sq_create(p_group uuid, p_mc uuid) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_id bigint;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 만들 수 있어요'; end if;
+  if not _active(p_group, p_mc) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
+  delete from song_quiz where group_id = p_group;
+  insert into song_quiz(group_id, mc_member_id) values (p_group, p_mc) returning id into v_id;
+  return v_id;
+end $$;
+
+-- 사회자: 곡을 넣는다. p_video = 유튜브 영상 ID(11자), p_start = 시작 초, p_dur = 재생 길이(초)
+create or replace function public.sq_add(p_quiz bigint, p_video text, p_start int, p_dur int, p_answer text) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare q song_quiz%rowtype; v_me uuid; v_id bigint;
+begin
+  select * into q from song_quiz where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _sq_can(q, v_me) then raise exception '사회자만 곡을 넣을 수 있어요'; end if;
+  if q.status <> 'setup' then raise exception '시작한 뒤에는 곡을 넣을 수 없어요'; end if;
+  if p_video is null or p_video !~ '^[A-Za-z0-9_-]{11}$' then raise exception '유튜브 주소를 알아볼 수 없어요'; end if;
+  if (select count(*) from song_quiz_items where quiz_id = p_quiz) >= 50 then raise exception '곡은 50개까지예요'; end if;
+  insert into song_quiz_items(quiz_id, video_id, start_sec, dur_sec, answer, ord)
+  values (p_quiz, p_video, greatest(0, least(coalesce(p_start, 0), 36000)), greatest(1, least(coalesce(p_dur, 5), 60)),
+    nullif(left(trim(coalesce(p_answer, '')), 40), ''),
+    (select coalesce(max(ord), 0) + 1 from song_quiz_items where quiz_id = p_quiz)) returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.sq_remove(p_item bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare q song_quiz%rowtype; v_me uuid;
+begin
+  select sq.* into q from song_quiz sq join song_quiz_items i on i.quiz_id = sq.id where i.id = p_item;
+  if not found then raise exception '곡을 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _sq_can(q, v_me) then raise exception '사회자만 할 수 있어요'; end if;
+  if q.status <> 'setup' then raise exception '시작한 뒤에는 뺄 수 없어요'; end if;
+  delete from song_quiz_items where id = p_item;
+  update song_quiz_items i set ord = r.rn from (select id, row_number() over (order by ord, id) rn from song_quiz_items where quiz_id = q.id) r where i.id = r.id;
+end $$;
+
+-- 사회자: 진행. start | next | prev | play(틀었다고 알림) | answer(정답 보이기/숨기기) | clear(버저 다시 받기) | end(끝내고 삭제)
+create or replace function public.sq_control(p_quiz bigint, p_action text) returns void
+language plpgsql security definer set search_path = public as $$
+declare q song_quiz%rowtype; v_me uuid; n int;
+begin
+  select * into q from song_quiz where id = p_quiz for update;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not (_sq_can(q, v_me) or (p_action = 'end' and _is_host(q.group_id, v_me))) then raise exception '사회자만 진행할 수 있어요'; end if;
+  select count(*) into n from song_quiz_items where quiz_id = p_quiz;
+  if p_action = 'start' then
+    if n = 0 then raise exception '곡을 먼저 넣어 주세요'; end if;
+    delete from song_quiz_buzzes where quiz_id = p_quiz;
+    update song_quiz set status = 'playing', current = 1, answer_shown = false, plays = 0, played_at = null where id = p_quiz;
+  elsif p_action = 'next' then
+    update song_quiz set current = least(current + 1, n), answer_shown = false, plays = 0, played_at = null where id = p_quiz and status = 'playing' and current < n;
+  elsif p_action = 'prev' then
+    update song_quiz set current = greatest(current - 1, 1), answer_shown = false, plays = 0, played_at = null where id = p_quiz and status = 'playing' and current > 1;
+  elsif p_action = 'play' then
+    update song_quiz set plays = plays + 1, played_at = now() where id = p_quiz and status = 'playing';
+  elsif p_action = 'answer' then
+    update song_quiz set answer_shown = not answer_shown where id = p_quiz and status = 'playing';
+  elsif p_action = 'clear' then
+    delete from song_quiz_buzzes where quiz_id = p_quiz and ord = q.current;
+  elsif p_action = 'end' then
+    delete from song_quiz where id = p_quiz;
+  else raise exception '알 수 없는 동작이에요';
+  end if;
+end $$;
+
+-- 누른 순서는 서버 시계로 매긴다. 사회자는 누를 수 없다.
+create or replace function public.sq_buzz(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); q song_quiz%rowtype;
+begin
+  select * into q from song_quiz where group_id = p_group and status = 'playing' order by id desc limit 1;
+  if not found then raise exception '노래 퀴즈가 진행 중이 아니에요'; end if;
+  if q.mc_member_id = v_me then raise exception '사회자는 누를 수 없어요'; end if;
+  if not _active(p_group, v_me) then raise exception '멤버만 누를 수 있어요'; end if;
+  if q.answer_shown then raise exception '이미 정답이 공개됐어요'; end if;
+  insert into song_quiz_buzzes(quiz_id, ord, member_id) values (q.id, q.current, v_me) on conflict do nothing;
+end $$;
+
+-- 사회자: 오답 처리. 다음으로 누른 사람에게 기회가 넘어간다.
+create or replace function public.sq_wrong(p_quiz bigint, p_member uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare q song_quiz%rowtype; v_me uuid;
+begin
+  select * into q from song_quiz where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _sq_can(q, v_me) then raise exception '사회자만 할 수 있어요'; end if;
+  update song_quiz_buzzes set wrong = true where quiz_id = p_quiz and ord = q.current and member_id = p_member;
+end $$;
+
+-- 영상 주소와 재생 구간은 사회자에게만 간다(다른 사람이 미리 찾아볼 수 없게).
+create or replace function public.sq_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); q song_quiz%rowtype; v_can boolean; cur song_quiz_items%rowtype;
+begin
+  select * into q from song_quiz where group_id = p_group order by id desc limit 1;
+  if not found then return jsonb_build_object('quiz', null, 'is_host', _is_host(p_group, v_me)); end if;
+  v_can := _sq_can(q, v_me);
+  select * into cur from song_quiz_items where quiz_id = q.id and ord = q.current and q.status = 'playing';
+  return jsonb_build_object(
+    'is_host', _is_host(p_group, v_me), 'can_control', v_can, 'is_mc', q.mc_member_id = v_me,
+    'quiz', jsonb_build_object('id', q.id, 'status', q.status, 'mc', q.mc_member_id, 'current', q.current, 'answer_shown', q.answer_shown,
+      'plays', q.plays, 'total', (select count(*) from song_quiz_items where quiz_id = q.id)),
+    'item', case when cur.id is not null then jsonb_build_object('id', cur.id,
+      'answer', case when q.answer_shown or v_can then cur.answer end,
+      'video_id', case when v_can then cur.video_id end,
+      'start_sec', case when v_can then cur.start_sec end,
+      'dur_sec', case when v_can then cur.dur_sec end) end,
+    'me_buzzed', exists(select 1 from song_quiz_buzzes where quiz_id = q.id and ord = q.current and member_id = v_me),
+    'buzzes', (select coalesce(jsonb_agg(jsonb_build_object('member_id', b.member_id, 'wrong', b.wrong,
+        'ms', round(extract(epoch from (b.at - f.first_at)) * 1000)::int) order by b.at), '[]'::jsonb)
+      from song_quiz_buzzes b, (select min(at) first_at from song_quiz_buzzes where quiz_id = q.id and ord = q.current) f
+      where b.quiz_id = q.id and b.ord = q.current),
+    'items', case when v_can and q.status = 'setup' then
+        (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'video_id', video_id, 'start_sec', start_sec, 'dur_sec', dur_sec, 'answer', answer) order by ord, id), '[]'::jsonb)
+         from song_quiz_items where quiz_id = q.id) end);
+end $$;
+
 -- ───────────────────────── 마피아 ─────────────────────────
 
 create or replace function public.mafia_start(
@@ -1124,7 +1374,7 @@ language plpgsql security definer set search_path = public as $$
 declare v_me uuid := _me(p_group); v_game uuid; n int; ids uuid[]; i int; v_role text;
 begin
   if not _is_host(p_group, v_me) then raise exception '방장만 시작할 수 있어요'; end if;
-  select array_agg(id order by random()) into ids from members where group_id = p_group and id = any(p_members);
+  select array_agg(id order by random()) into ids from members where group_id = p_group and id = any(p_members) and removed_at is null and not tv;
   n := coalesce(array_length(ids, 1), 0);
   if n < 4 then raise exception '4명 이상이어야 해요'; end if;
   if p_mafia < 1 or p_mafia * 2 >= n then raise exception '마피아 수가 너무 많거나 적어요'; end if;
@@ -1360,6 +1610,8 @@ end $$;
 revoke execute on function public._me(uuid) from public, anon, authenticated;
 revoke execute on function public._is_host(uuid, uuid) from public, anon, authenticated;
 revoke execute on function public._event(uuid) from public, anon, authenticated;
+revoke execute on function public._active(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public._sq_can(public.song_quiz, uuid) from public, anon, authenticated;
 revoke execute on function public._block_after_end() from public, anon, authenticated;
 revoke execute on function public._pq_can(public.photo_quiz, uuid) from public, anon, authenticated;
 revoke execute on function public._qz_can(public.quiz_games, uuid) from public, anon, authenticated;

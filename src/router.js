@@ -9,6 +9,7 @@ export default createRouter({
   scrollBehavior: () => ({ top: 0 }),
   routes: [
     { path: '/', component: Home },
+    { path: '/tv', component: () => import('./pages/TV.vue') },
     {
       path: '/g/:id', component: Group, props: true,
       children: [
@@ -23,6 +24,7 @@ export default createRouter({
         { path: 'liar', component: () => import('./pages/Liar.vue') },
         { path: 'photo', component: () => import('./pages/PhotoQuiz.vue') },
         { path: 'quiz', component: () => import('./pages/Quiz.vue') },
+        { path: 'song', component: () => import('./pages/Song.vue') },
         { path: 'host', component: () => import('./pages/Host.vue') },
       ],
     },

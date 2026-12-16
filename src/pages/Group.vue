@@ -17,13 +17,14 @@ usePoll(async () => {
 }, 4000)
 
 const base = computed(() => `/g/${props.id}`)
-const TITLES = { scores: '점수판', buzzer: '퀴즈 버저', poll: '투표', gift: '선물', draw: '랜덤 뽑기', games: '게임', mafia: '마피아', liar: '라이어 게임', photo: '사진 퀴즈', quiz: '동시 퀴즈', host: '방장 도구' }
-const GAMES = ['mafia', 'liar', 'photo', 'quiz']
+const TITLES = { scores: '점수판', buzzer: '퀴즈 버저', poll: '투표', gift: '선물', draw: '랜덤 뽑기', games: '게임', mafia: '마피아', liar: '라이어 게임', photo: '사진 퀴즈', quiz: '동시 퀴즈', song: '노래 퀴즈', host: '방장 도구' }
+const GAMES = ['mafia', 'liar', 'photo', 'quiz', 'song']
 const sub = computed(() => route.path.slice(base.value.length).replace(/^\//, ''))
 const title = computed(() => TITLES[sub.value] || store.group?.name || '')
 // 아래 탭에 없는 화면에서는 뒤로 가기가 홈으로 간다
 const deep = computed(() => ['poll', 'gift', 'host', ...GAMES].includes(sub.value))
-const notMember = computed(() => !store.loaded && /멤버가 아니/.test(store.error))
+// 처음부터 멤버가 아니거나, 쓰는 도중에 방장이 내보낸 경우
+const notMember = computed(() => /멤버가 아니/.test(store.error))
 const back = () => router.push(GAMES.includes(sub.value) ? `${base.value}/games` : deep.value ? base.value : '/')
 const mafiaOn = computed(() => !!store.mafia && store.mafia.status !== 'ended')
 
@@ -49,6 +50,7 @@ watch(() => store.gifts.filter(x => x.opened).length, (v, old) => { if (seen && 
 watch(() => store.liarOn, (v, old) => { if (v && old === false && seen) announce('라이어 게임이 시작됐어요. 눌러서 이동', 'liar') })
 watch(() => store.photoOn, (v, old) => { if (v && old === false && seen) announce('사진 퀴즈가 열렸어요. 눌러서 이동', 'photo') })
 watch(() => store.quizOn, (v, old) => { if (v && old === false && seen) announce('동시 퀴즈가 열렸어요. 눌러서 이동', 'quiz') })
+watch(() => store.songOn, (v, old) => { if (v && old === false && seen) announce('노래 퀴즈가 열렸어요. 눌러서 이동', 'song') })
 let seen = false
 watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
 </script>
@@ -65,7 +67,7 @@ watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
     </van-nav-bar>
 
     <main v-if="notMember" class="page stack">
-      <van-empty description="이 기기는 아직 동불에 들어오지 않았어요." />
+      <van-empty description="이 기기는 지금 이 모임의 멤버가 아니에요." />
       <van-button type="primary" size="large" to="/" @click="forgetGroup(id)">코드로 입장하기</van-button>
     </main>
     <main v-else-if="!store.loaded" class="page center">
@@ -79,11 +81,11 @@ watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
       <router-view />
     </template>
 
-    <van-tabbar v-if="store.loaded && !deep" route placeholder safe-area-inset-bottom>
+    <van-tabbar v-if="store.loaded && !deep && !notMember" route placeholder safe-area-inset-bottom>
       <van-tabbar-item :to="base" icon="wap-home-o" replace>홈</van-tabbar-item>
       <van-tabbar-item :to="`${base}/scores`" icon="medal-o" replace>점수</van-tabbar-item>
       <van-tabbar-item :to="`${base}/buzzer`" icon="bell" replace :dot="store.buzzerOpen">버저</van-tabbar-item>
-      <van-tabbar-item :to="`${base}/games`" icon="fire-o" replace :dot="mafiaOn || store.liarOn || store.photoOn || store.quizOn">게임</van-tabbar-item>
+      <van-tabbar-item :to="`${base}/games`" icon="fire-o" replace :dot="mafiaOn || store.liarOn || store.photoOn || store.quizOn || store.songOn">게임</van-tabbar-item>
       <van-tabbar-item :to="`${base}/draw`" icon="aim" replace>뽑기</van-tabbar-item>
     </van-tabbar>
   </div>
