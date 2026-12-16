@@ -17,8 +17,8 @@ usePoll(async () => {
 }, 4000)
 
 const base = computed(() => `/g/${props.id}`)
-const TITLES = { scores: '점수판', buzzer: '퀴즈 버저', poll: '투표', gift: '선물', draw: '랜덤 뽑기', games: '게임', mafia: '마피아', liar: '라이어 게임', photo: '사진 퀴즈', host: '방장 도구' }
-const GAMES = ['mafia', 'liar', 'photo']
+const TITLES = { scores: '점수판', buzzer: '퀴즈 버저', poll: '투표', gift: '선물', draw: '랜덤 뽑기', games: '게임', mafia: '마피아', liar: '라이어 게임', photo: '사진 퀴즈', quiz: '동시 퀴즈', host: '방장 도구' }
+const GAMES = ['mafia', 'liar', 'photo', 'quiz']
 const sub = computed(() => route.path.slice(base.value.length).replace(/^\//, ''))
 const title = computed(() => TITLES[sub.value] || store.group?.name || '')
 // 아래 탭에 없는 화면에서는 뒤로 가기가 홈으로 간다
@@ -48,6 +48,7 @@ watch(() => store.event?.ended_at, (v, old) => {
 watch(() => store.gifts.filter(x => x.opened).length, (v, old) => { if (seen && v > old) announce('선물 상자가 열렸어요. 눌러서 보기', 'gift', 'open') })
 watch(() => store.liarOn, (v, old) => { if (v && old === false && seen) announce('라이어 게임이 시작됐어요. 눌러서 이동', 'liar') })
 watch(() => store.photoOn, (v, old) => { if (v && old === false && seen) announce('사진 퀴즈가 열렸어요. 눌러서 이동', 'photo') })
+watch(() => store.quizOn, (v, old) => { if (v && old === false && seen) announce('동시 퀴즈가 열렸어요. 눌러서 이동', 'quiz') })
 let seen = false
 watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
 </script>
@@ -82,7 +83,7 @@ watch(() => store.loaded, v => { if (v) setTimeout(() => (seen = true), 0) })
       <van-tabbar-item :to="base" icon="wap-home-o" replace>홈</van-tabbar-item>
       <van-tabbar-item :to="`${base}/scores`" icon="medal-o" replace>점수</van-tabbar-item>
       <van-tabbar-item :to="`${base}/buzzer`" icon="bell" replace :dot="store.buzzerOpen">버저</van-tabbar-item>
-      <van-tabbar-item :to="`${base}/games`" icon="fire-o" replace :dot="mafiaOn || store.liarOn || store.photoOn">게임</van-tabbar-item>
+      <van-tabbar-item :to="`${base}/games`" icon="fire-o" replace :dot="mafiaOn || store.liarOn || store.photoOn || store.quizOn">게임</van-tabbar-item>
       <van-tabbar-item :to="`${base}/draw`" icon="aim" replace>뽑기</van-tabbar-item>
     </van-tabbar>
   </div>

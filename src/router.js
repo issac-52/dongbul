@@ -22,6 +22,7 @@ export default createRouter({
         { path: 'mafia', component: () => import('./pages/Mafia.vue') },
         { path: 'liar', component: () => import('./pages/Liar.vue') },
         { path: 'photo', component: () => import('./pages/PhotoQuiz.vue') },
+        { path: 'quiz', component: () => import('./pages/Quiz.vue') },
         { path: 'host', component: () => import('./pages/Host.vue') },
       ],
     },

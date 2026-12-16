@@ -207,6 +207,47 @@ await call(users[4], 'add_draw', { ...G, p_kind: 'pick', p_title: '다시 열림
 await call(users[0], 'gift_delete', { p_gift: gHost })
 await db.query(`delete from draws where title = '다시 열림'`)
 
+// 동시 퀴즈: 공개 전에는 남의 답이 안 보이고, 공개하면 자동 채점된다. 사회자는 답을 못 낸다.
+{
+  await rejects(call(users[1], 'qz_create', { ...G, p_mc: ids[1] }), /방장만/)
+  const qz = await call(users[0], 'qz_create', { ...G, p_mc: ids[6] })
+  await rejects(call(users[2], 'qz_add', { p_quiz: qz, p_items: [{ text: 'x' }] }), /사회자만/)
+  assert.equal(await call(users[6], 'qz_add', { p_quiz: qz, p_items: [
+    { text: '500원 동전의 새는?', choices: ['학', '까치', '참새'], answer: '학', points: 2 }, { text: '  ' }, { text: '세계에서 가장 높은 산은?', answer: '에베레스트' }, { text: '말로 내는 문제' }] }), 3)
+  let v = await call(users[6], 'qz_state', G); assert.equal(v.items.length, 3); assert.equal(v.items[0].points, 2); assert.equal(v.is_mc, true)
+  await call(users[6], 'qz_remove', { p_question: v.items[2].id })
+  assert.equal((await call(users[2], 'qz_state', G)).items, null)
+  await rejects(call(users[2], 'qz_answer', { p_quiz: qz, p_answer: '학' }), /아직 문제가/)
+  await call(users[6], 'qz_control', { p_quiz: qz, p_action: 'start' })
+  await rejects(call(users[6], 'qz_answer', { p_quiz: qz, p_answer: '학' }), /사회자는 답을/)
+  for (const [i, a] of [[1, '학'], [2, '까치'], [3, ' 학 '], [2, '참새']]) await call(users[i], 'qz_answer', { p_quiz: qz, p_answer: a })
+  v = await call(users[4], 'qz_state', G)
+  assert.equal(v.question.text, '500원 동전의 새는?'); assert.equal(v.question.answer, null); assert.equal(v.answers.length, 3); assert.equal(v.answers[0].answer, null); assert.equal(v.my_answer, null)
+  assert.equal((await call(users[6], 'qz_state', G)).question.answer, '학'); assert.equal((await call(users[2], 'qz_state', G)).my_answer, '참새')
+  await rejects(call(users[6], 'qz_control', { p_quiz: qz, p_action: 'score' }), /먼저 공개/)
+  await rejects(call(users[2], 'qz_control', { p_quiz: qz, p_action: 'reveal' }), /사회자만/)
+  await call(users[6], 'qz_control', { p_quiz: qz, p_action: 'reveal' })
+  v = await call(users[4], 'qz_state', G); assert.equal(v.question.answer, '학')
+  assert.deepEqual(Object.fromEntries(v.answers.map(a => [ids.indexOf(a.member_id), a.correct])), { 1: true, 2: false, 3: true })
+  await rejects(call(users[2], 'qz_answer', { p_quiz: qz, p_answer: '학' }), /이미 정답이/)
+  await call(users[6], 'qz_mark', { p_quiz: qz, p_member: ids[2], p_correct: true })
+  const beforeQ = Object.fromEntries((await call(users[0], 'get_state', G)).scores.map(x => [x.member_id, x.total]))
+  await call(users[6], 'qz_control', { p_quiz: qz, p_action: 'score' })
+  await rejects(call(users[6], 'qz_control', { p_quiz: qz, p_action: 'score' }), /이미 점수/)
+  await rejects(call(users[6], 'qz_mark', { p_quiz: qz, p_member: ids[2], p_correct: false }), /바꿀 수 없어요/)
+  let stq = await call(users[0], 'get_state', G); assert.equal(stq.quiz_on, true); assert.equal(stq.score_log[0].reason, '퀴즈 1번'); assert.equal(stq.score_log[0].member_ids.length, 3)
+  for (const i of [1, 2, 3]) assert.equal(stq.scores.find(x => x.member_id === ids[i]).total, (beforeQ[ids[i]] ?? 0) + 2)
+  await call(users[0], 'undo_scores', { ...G, p_batch: stq.score_log[0].batch })
+  await call(users[6], 'qz_control', { p_quiz: qz, p_action: 'next' })
+  await call(users[1], 'qz_answer', { p_quiz: qz, p_answer: 'EVEREST' }); await call(users[3], 'qz_answer', { p_quiz: qz, p_answer: '에 베 레 스 트' })
+  await call(users[6], 'qz_control', { p_quiz: qz, p_action: 'reveal' })
+  v = await call(users[4], 'qz_state', G); assert.equal(v.quiz.current, 2)
+  assert.deepEqual(Object.fromEntries(v.answers.map(a => [ids.indexOf(a.member_id), a.correct])), { 1: false, 3: true })
+  await rejects(call(users[6], 'qz_control', { p_quiz: qz, p_action: 'next' }), /마지막 문제/)
+  await call(users[0], 'qz_control', { p_quiz: qz, p_action: 'end' })
+  assert.equal((await call(users[4], 'qz_state', G)).quiz, null); assert.equal((await db.query('select count(*)::int n from quiz_answers')).rows[0].n, 0)
+}
+
 // 멤버 미리 넣기: 빈자리를 만들고, 같은 이름과 비밀번호로 입장하면 이어받는다
 {
   const h = randomUUID(), f = randomUUID()

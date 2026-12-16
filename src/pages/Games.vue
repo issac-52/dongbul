@@ -18,6 +18,10 @@ const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
       <van-cell title="사진 퀴즈" label="사회자가 넣은 인물·캐릭터 사진이 한 장씩 떠요. 돌아가며 맞혀요." icon="photo-o" is-link :to="`/g/${g.id}/photo`" center>
         <template #value><van-tag v-if="g.photoOn" type="danger" round>열림</van-tag></template>
       </van-cell>
+      <van-cell title="동시 퀴즈" label="모두 자기 폰에 답을 적고, 사회자가 공개하면 한 번에 열려요." icon="edit" is-link :to="`/g/${g.id}/quiz`" center>
+        <template #value><van-tag v-if="g.quizOn" type="danger" round>열림</van-tag></template>
+      </van-cell>
     </van-cell-group>
+    <p class="sub" style="margin: 10px 4px 0">한 명만 먼저 맞히는 퀴즈는 아래 탭의 "버저"를 쓰면 돼요.</p>
   </main>
 </template>

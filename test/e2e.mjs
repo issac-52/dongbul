@@ -201,10 +201,13 @@ await shot(pages[1], '10c-liar-ended')
 // 7-3. 사진 퀴즈: 사회자가 넣고 넘기면 모두의 폰에 뜨고, 끝내면 사라진다
 const mcPage = pages[2], viewerPage = pages[3]
 await host.goto(`${BASE}#/g/${gid}/photo`)
+await host.getByRole('heading', { name: '사진 퀴즈' }).waitFor()        // 앞 화면의 선택지를 누르지 않도록 화면이 바뀐 걸 확인한다
 await host.locator('.opts .opt', { hasText: names[2] }).click()
 await host.getByRole('button', { name: '사진 퀴즈 만들기' }).click()
 await mcPage.goto(`${BASE}#/g/${gid}/photo`); await viewerPage.goto(`${BASE}#/g/${gid}/photo`)
 await viewerPage.getByText('사회자가 사진을 넣고 있어요').waitFor()
+await mcPage.getByText('사진 넣는 중').waitFor({ timeout: 10000 }).catch(async e => { await shot(mcPage, 'debug-mc'); await shot(host, 'debug-host'); throw e })
+await mcPage.locator('input[type=file]').waitFor({ state: 'attached', timeout: 6000 }).catch(async e => { await shot(mcPage, 'debug-mc'); await shot(host, 'debug-host'); throw e })
 await mcPage.locator('input[type=file]').setInputFiles(['/tmp/q1.jpg', '/tmp/q2.jpg'])
 await mcPage.getByRole('button', { name: '2장으로 시작' }).waitFor({ timeout: 15000 })
 await mcPage.locator('.pq-thumb').nth(1).waitFor(); await mcPage.getByPlaceholder('정답 (선택)').first().fill('유재석'); await mcPage.getByPlaceholder('정답 (선택)').first().blur()
@@ -222,6 +225,40 @@ assert.equal(await viewerPage.getByRole('button', { name: '다음 사진' }).cou
 await mcPage.getByRole('button', { name: '게임 끝내기 (사진 전부 삭제)' }).click()
 await mcPage.getByRole('button', { name: '끝내고 지우기' }).click()
 await viewerPage.getByText('방장이 사진 퀴즈를 만들면').waitFor({ timeout: 8000 })
+
+// 7-4. 동시 퀴즈: 다 같이 답을 내고 사회자가 한 번에 공개한다
+{
+  const qmc = pages[4], pa = pages[1], pb = pages[5]
+  await host.goto(`${BASE}#/g/${gid}/quiz`)
+  await host.getByRole('heading', { name: '동시 퀴즈' }).waitFor()
+  await host.locator('.opts .opt', { hasText: names[4] }).click(); await host.getByRole('button', { name: '동시 퀴즈 만들기' }).click()
+  for (const p of [qmc, pa, pb]) await p.goto(`${BASE}#/g/${gid}/quiz`)
+  await pa.getByText('사회자가 문제를 넣고 있어요').waitFor()
+  await qmc.getByPlaceholder('예: 우리 중 가장 먼저').fill('세계에서 가장 높은 산은?'); await qmc.getByPlaceholder('적어 두면 자동으로').fill('에베레스트')
+  await qmc.getByRole('button', { name: '문제 추가' }).click(); await qmc.getByText('넣은 문제 1개').waitFor()
+  await qmc.getByRole('button', { name: /기본 문제 넣기: 상식/ }).click(); await qmc.getByText('넣은 문제 11개').waitFor()
+  await sleep(300); await shot(qmc, '10f-quiz-setup')
+  await qmc.getByRole('button', { name: '11문제로 시작' }).click()
+  await pa.getByText('세계에서 가장 높은 산은?').waitFor({ timeout: 8000 })
+  await pa.getByPlaceholder('답을 적어 주세요').fill('에베레스트'); await pa.getByRole('button', { name: '제출', exact: true }).click(); await pa.getByText('내 답:').waitFor()
+  await pb.getByPlaceholder('답을 적어 주세요').fill('백두산'); await pb.getByRole('button', { name: '제출', exact: true }).click(); await pb.getByText('내 답:').waitFor()
+  assert.equal(await pa.getByText('백두산').count(), 0)                       // 공개 전에는 남의 답이 안 보인다
+  assert.equal(await qmc.getByPlaceholder('답을 적어 주세요').count(), 0)      // 사회자는 답을 못 낸다
+  await qmc.getByText('정답. 아직 나만 보여요').waitFor()
+  await qmc.getByRole('button', { name: '정답 공개 (2명 제출)' }).waitFor({ timeout: 8000 }); await sleep(300); await shot(pa, '10g-quiz-answering')
+  await qmc.getByRole('button', { name: /정답 공개/ }).click()
+  await pb.getByText('정답: 에베레스트').waitFor({ timeout: 8000 }); await pb.locator('.answer', { hasText: '백두산' }).waitFor()
+  assert.equal(await pb.locator('.answer.ok').count(), 1)
+  await sleep(900); await shot(pb, '10h-quiz-revealed')
+  await qmc.locator('.answer', { hasText: '백두산' }).click(); await qmc.locator('.answer.ok').nth(1).waitFor()   // 손으로 정답 처리
+  await qmc.getByRole('button', { name: '맞힌 2명에게 1점 주기' }).click(); await qmc.getByRole('button', { name: '점수를 줬어요' }).waitFor()
+  await qmc.getByRole('button', { name: '다음 문제' }).click()
+  await pa.getByText('500원 동전에 그려진 새는?').waitFor({ timeout: 8000 })
+  await pa.locator('.opts .opt', { hasText: '학' }).click(); await pa.locator('.opt[aria-pressed=true]').waitFor()
+  await qmc.getByRole('button', { name: '퀴즈 끝내기' }).click(); await qmc.getByRole('button', { name: '끝내기', exact: true }).click()
+  await pa.getByText('방장이 동시 퀴즈를 만들면').waitFor({ timeout: 8000 })
+  await np.goto(`${BASE}#/g/${gid}/scores`); await np.getByText('퀴즈 1번').waitFor()
+}
 
 // 8. 마피아 한 판
 for (const p of pages) await p.goto(`${BASE}#/g/${gid}/mafia`)

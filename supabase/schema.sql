@@ -210,6 +210,36 @@ create table if not exists public.photo_quiz_items (
   answer text
 );
 
+-- 동시 퀴즈: 모두 동시에 답을 내고 사회자가 한 번에 공개한다. 끝내면 줄째 지운다.
+create table if not exists public.quiz_games (
+  id bigserial primary key,
+  group_id uuid not null references public.groups(id) on delete cascade,
+  mc_member_id uuid not null references public.members(id) on delete cascade,
+  status text not null default 'setup',        -- setup | playing
+  current int not null default 0,
+  revealed boolean not null default false,
+  scored boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.quiz_questions (
+  id bigserial primary key,
+  quiz_id bigint not null references public.quiz_games(id) on delete cascade,
+  ord int not null default 0,
+  text text not null,
+  choices jsonb,                               -- 객관식이면 보기 배열, 주관식이면 null
+  answer text,
+  points int not null default 1
+);
+create table if not exists public.quiz_answers (
+  question_id bigint not null references public.quiz_questions(id) on delete cascade,
+  member_id uuid not null references public.members(id) on delete cascade,
+  answer text not null,
+  correct boolean,
+  primary key (question_id, member_id)
+);
+alter table public.quiz_games enable row level security;
+alter table public.quiz_questions enable row level security;
+alter table public.quiz_answers enable row level security;
 alter table public.teams enable row level security;
 alter table public.team_members enable row level security;
 alter table public.team_scores enable row level security;
@@ -430,6 +460,7 @@ begin
         from team_scores where event_id = e.id order by id desc limit 6) q),
     'liar_on', exists(select 1 from liar_games where group_id = p_group and status <> 'ended'),
     'photo_on', exists(select 1 from photo_quiz where group_id = p_group),
+    'quiz_on', exists(select 1 from quiz_games where group_id = p_group),
     'draws', (select coalesce(jsonb_agg(d order by (d->>'id')::bigint desc), '[]'::jsonb) from (
         select jsonb_build_object('id', id, 'member_id', member_id, 'kind', kind, 'title', title,
           'result', result, 'created_at', created_at) d
@@ -934,6 +965,156 @@ begin
   return i.photo;
 end $$;
 
+-- ───────────────────────── 동시 퀴즈 ─────────────────────────
+
+create or replace function public._qz_can(q quiz_games, p_me uuid) returns boolean
+language sql security definer set search_path = public as $$
+  select q.mc_member_id = p_me or _is_host(q.group_id, p_me)
+$$;
+
+-- 답 비교용: 공백과 대소문자를 무시한다
+create or replace function public._qz_norm(t text) returns text
+language sql immutable as $$ select lower(regexp_replace(coalesce(t, ''), '\s+', '', 'g')) $$;
+
+create or replace function public.qz_create(p_group uuid, p_mc uuid) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); v_id bigint;
+begin
+  if not _is_host(p_group, v_me) then raise exception '방장만 만들 수 있어요'; end if;
+  if not exists(select 1 from members where id = p_mc and group_id = p_group) then raise exception '사회자는 멤버 중에서 골라 주세요'; end if;
+  delete from quiz_games where group_id = p_group;
+  insert into quiz_games(group_id, mc_member_id) values (p_group, p_mc) returning id into v_id;
+  return v_id;
+end $$;
+
+-- 사회자: 문제를 한 개 또는 여러 개 넣는다. p_items = [{"text": "...", "choices": ["가","나"] 또는 null, "answer": "...", "points": 1}, ...]
+create or replace function public.qz_add(p_quiz bigint, p_items jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare q quiz_games%rowtype; v_me uuid; x jsonb; n int := 0; v_ord int; v_choices jsonb;
+begin
+  select * into q from quiz_games where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _qz_can(q, v_me) then raise exception '사회자만 문제를 넣을 수 있어요'; end if;
+  select coalesce(max(ord), 0) into v_ord from quiz_questions where quiz_id = p_quiz;
+  for x in select * from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) loop
+    continue when length(trim(coalesce(x->>'text', ''))) = 0;
+    if v_ord >= 100 then raise exception '문제는 100개까지예요'; end if;
+    v_choices := case when jsonb_typeof(x->'choices') = 'array' and jsonb_array_length(x->'choices') >= 2 then x->'choices' end;
+    v_ord := v_ord + 1; n := n + 1;
+    insert into quiz_questions(quiz_id, ord, text, choices, answer, points)
+    values (p_quiz, v_ord, left(trim(x->>'text'), 200), v_choices, nullif(left(trim(coalesce(x->>'answer', '')), 60), ''),
+      greatest(1, least(coalesce((x->>'points')::int, 1), 100)));
+  end loop;
+  return n;
+end $$;
+
+create or replace function public.qz_remove(p_question bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare q quiz_games%rowtype; v_me uuid;
+begin
+  select g.* into q from quiz_games g join quiz_questions x on x.quiz_id = g.id where x.id = p_question;
+  if not found then raise exception '문제를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _qz_can(q, v_me) then raise exception '사회자만 할 수 있어요'; end if;
+  if q.status <> 'setup' then raise exception '시작한 뒤에는 뺄 수 없어요'; end if;
+  delete from quiz_questions where id = p_question;
+end $$;
+
+-- 참가자: 지금 문제에 답을 낸다. 공개 전까지 바꿀 수 있다. 사회자는 답을 알기 때문에 낼 수 없다.
+create or replace function public.qz_answer(p_quiz bigint, p_answer text) returns void
+language plpgsql security definer set search_path = public as $$
+declare q quiz_games%rowtype; v_me uuid; v_q bigint;
+begin
+  select * into q from quiz_games where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if q.mc_member_id = v_me then raise exception '사회자는 답을 낼 수 없어요'; end if;
+  if q.status <> 'playing' or q.current < 1 then raise exception '아직 문제가 나오지 않았어요'; end if;
+  if q.revealed then raise exception '이미 정답이 공개됐어요'; end if;
+  if length(trim(coalesce(p_answer, ''))) = 0 then raise exception '답을 적어 주세요'; end if;
+  select id into v_q from quiz_questions where quiz_id = p_quiz and ord = q.current;
+  insert into quiz_answers(question_id, member_id, answer) values (v_q, v_me, left(trim(p_answer), 60))
+  on conflict (question_id, member_id) do update set answer = excluded.answer;
+end $$;
+
+-- 사회자: 진행. start(순서 그대로 시작) | next | reveal(모두의 답과 정답 공개, 자동 채점) | score(맞힌 사람에게 점수) | end(끝내고 삭제)
+create or replace function public.qz_control(p_quiz bigint, p_action text) returns void
+language plpgsql security definer set search_path = public as $$
+declare q quiz_games%rowtype; v_me uuid; n int; cur quiz_questions%rowtype; v_event uuid; v_batch uuid := gen_random_uuid();
+begin
+  select * into q from quiz_games where id = p_quiz for update;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _qz_can(q, v_me) then raise exception '사회자만 진행할 수 있어요'; end if;
+  select count(*) into n from quiz_questions where quiz_id = p_quiz;
+  select * into cur from quiz_questions where quiz_id = p_quiz and ord = q.current;
+  if p_action = 'start' then
+    if n = 0 then raise exception '문제를 먼저 넣어 주세요'; end if;
+    update quiz_questions x set ord = r.rn from (select id, row_number() over (order by ord, id) rn from quiz_questions where quiz_id = p_quiz) r where x.id = r.id;
+    update quiz_games set status = 'playing', current = 1, revealed = false, scored = false where id = p_quiz;
+  elsif p_action = 'next' then
+    if q.status <> 'playing' or q.current >= n then raise exception '마지막 문제예요'; end if;
+    update quiz_games set current = current + 1, revealed = false, scored = false where id = p_quiz;
+  elsif p_action = 'reveal' then
+    if q.status <> 'playing' or cur.id is null then raise exception '공개할 문제가 없어요'; end if;
+    if cur.answer is not null then
+      update quiz_answers set correct = (_qz_norm(answer) = _qz_norm(cur.answer)) where question_id = cur.id and correct is null;
+    end if;
+    update quiz_games set revealed = true where id = p_quiz;
+  elsif p_action = 'score' then
+    if not q.revealed then raise exception '정답을 먼저 공개해 주세요'; end if;
+    if q.scored then raise exception '이 문제는 이미 점수를 줬어요'; end if;
+    v_event := _event(q.group_id);
+    insert into score_entries(event_id, member_id, points, reason, batch, created_by)
+    select v_event, a.member_id, cur.points, '퀴즈 ' || q.current || '번', v_batch, v_me from quiz_answers a where a.question_id = cur.id and a.correct;
+    update quiz_games set scored = true where id = p_quiz;
+  elsif p_action = 'end' then
+    delete from quiz_games where id = p_quiz;
+  else raise exception '알 수 없는 동작이에요';
+  end if;
+end $$;
+
+-- 사회자: 공개한 뒤 한 사람의 정답 여부를 손으로 고친다(주관식 채점)
+create or replace function public.qz_mark(p_quiz bigint, p_member uuid, p_correct boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare q quiz_games%rowtype; v_me uuid;
+begin
+  select * into q from quiz_games where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _qz_can(q, v_me) then raise exception '사회자만 채점할 수 있어요'; end if;
+  if not q.revealed then raise exception '정답을 먼저 공개해 주세요'; end if;
+  if q.scored then raise exception '점수를 준 뒤에는 바꿀 수 없어요'; end if;
+  update quiz_answers set correct = p_correct
+  where member_id = p_member and question_id = (select id from quiz_questions where quiz_id = p_quiz and ord = q.current);
+end $$;
+
+-- 공개 전에는 누가 냈는지만, 공개 후에는 모두의 답이 내려간다
+create or replace function public.qz_state(p_group uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_me uuid := _me(p_group); q quiz_games%rowtype; v_can boolean; cur quiz_questions%rowtype;
+begin
+  select * into q from quiz_games where group_id = p_group order by id desc limit 1;
+  if not found then return jsonb_build_object('quiz', null, 'is_host', _is_host(p_group, v_me)); end if;
+  v_can := _qz_can(q, v_me);
+  select * into cur from quiz_questions where quiz_id = q.id and ord = q.current and q.status = 'playing';
+  return jsonb_build_object(
+    'is_host', _is_host(p_group, v_me), 'can_control', v_can, 'is_mc', q.mc_member_id = v_me,
+    'quiz', jsonb_build_object('id', q.id, 'status', q.status, 'mc', q.mc_member_id, 'current', q.current, 'revealed', q.revealed, 'scored', q.scored,
+      'total', (select count(*) from quiz_questions where quiz_id = q.id)),
+    'question', case when cur.id is not null then jsonb_build_object('id', cur.id, 'text', cur.text, 'choices', cur.choices, 'points', cur.points,
+      'answer', case when q.revealed or q.mc_member_id = v_me then cur.answer end) end,
+    'answers', case when cur.id is not null then
+        (select coalesce(jsonb_agg(jsonb_build_object('member_id', a.member_id,
+            'answer', case when q.revealed then a.answer end, 'correct', case when q.revealed then a.correct end)), '[]'::jsonb)
+         from quiz_answers a where a.question_id = cur.id) else '[]'::jsonb end,
+    'my_answer', (select answer from quiz_answers where question_id = cur.id and member_id = v_me),
+    'items', case when v_can and q.status = 'setup' then
+        (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'text', text, 'choices', choices, 'answer', answer, 'points', points) order by ord, id), '[]'::jsonb)
+         from quiz_questions where quiz_id = q.id) end);
+end $$;
+
 -- ───────────────────────── 마피아 ─────────────────────────
 
 create or replace function public.mafia_start(
@@ -1181,6 +1362,7 @@ revoke execute on function public._is_host(uuid, uuid) from public, anon, authen
 revoke execute on function public._event(uuid) from public, anon, authenticated;
 revoke execute on function public._block_after_end() from public, anon, authenticated;
 revoke execute on function public._pq_can(public.photo_quiz, uuid) from public, anon, authenticated;
+revoke execute on function public._qz_can(public.quiz_games, uuid) from public, anon, authenticated;
 revoke execute on function public._poll_json(public.polls, uuid) from public, anon, authenticated;
 revoke execute on function public._mafia_winner(uuid) from public, anon, authenticated;
 revoke execute on function public._mafia_resolve(uuid) from public, anon, authenticated;

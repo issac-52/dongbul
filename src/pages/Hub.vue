@@ -7,7 +7,7 @@ import DrawResult from './DrawResult.vue'
 const g = inject('group')
 const link = computed(() => `${location.origin}${location.pathname}#/?code=${g.group.code}`)
 const giftCount = computed(() => g.gifts.length)
-const gameOn = computed(() => mafiaOn.value || g.liarOn || g.photoOn)
+const gameOn = computed(() => mafiaOn.value || g.liarOn || g.photoOn || g.quizOn)
 const top = computed(() => g.members.map(m => ({ ...m, total: g.score(m.id) })).filter(m => m.total !== 0).sort((a, b) => b.total - a.total).slice(0, 3))
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 async function share() {
