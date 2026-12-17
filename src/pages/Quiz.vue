@@ -5,7 +5,6 @@ import { rpc } from '../api.js'
 import { usePoll } from '../store.js'
 import { sfx, buzzPhone } from '../lib/sfx.js'
 import { party } from '../lib/fx.js'
-import { quizPacks } from '../data/quizPacks.js'
 
 const g = inject('group')
 const s = ref(null), busy = ref(false), error = ref(''), text = ref('')
@@ -33,7 +32,8 @@ const addOne = () => run(async () => {
   await rpc('qz_add', { p_quiz: quiz.value.id, p_items: [{ text: form.text, choices: form.kind === 'choice' ? choiceList.value : null, answer: form.answer, points: form.points }] })
   form.text = ''; form.choices = ''; form.answer = ''
 })
-const addPack = name => run(async () => { const n = await rpc('qz_add', { p_quiz: quiz.value.id, p_items: quizPacks[name] }); showToast(`${name} 문제 ${n}개를 넣었어요`) })
+const key = ref('')
+const saveKey = () => run(async () => { await rpc('qz_set_answer', { p_quiz: quiz.value.id, p_answer: key.value }); key.value = '' })
 const removeItem = x => run(() => rpc('qz_remove', { p_question: x.id }))
 async function submit(value) {
   const v = (value ?? text.value).trim()
@@ -67,7 +67,7 @@ watch(() => quiz.value?.scored, (v, old) => { if (v && old === false) sfx.coin()
       <!-- 퀴즈 없음 -->
       <template v-if="!quiz">
         <h1 class="page-title">동시 퀴즈</h1>
-        <p class="lead">모두 자기 폰에 답을 적고, 사회자가 공개를 누르면 모두의 답이 한 번에 열려요. 한 명만 맞히는 문제는 버저를 쓰세요.</p>
+        <p class="lead">사회자가 말로 문제를 내면 모두 자기 폰에 답을 적고, 사회자가 공개를 누르면 모두의 답이 한 번에 열려요. 한 명만 맞히는 문제는 버저를 쓰세요.</p>
         <template v-if="s.is_host">
           <div class="box">
             <p class="sub" style="margin-bottom: 8px">사회자 (문제를 내고 공개하는 사람. 답은 못 내요)</p>
@@ -86,8 +86,9 @@ watch(() => quiz.value?.scored, (v, old) => { if (v && old === false) sfx.coin()
         <h1 class="page-title">문제 넣는 중</h1>
         <p class="lead">사회자 {{ g.name(quiz.mc) }}. 지금 {{ quiz.total }}문제.</p>
         <template v-if="s.can_control">
-          <div class="row" style="flex-wrap: wrap; margin-bottom: 12px">
-            <van-button v-for="(list, name) in quizPacks" :key="name" size="small" plain type="primary" :disabled="busy" @click="addPack(name)">기본 문제 넣기: {{ name }} {{ list.length }}개</van-button>
+          <div class="box" style="margin-bottom: 12px">
+            <p><strong>문제를 안 넣어도 돼요.</strong> 바로 시작하면 사회자가 말로 문제를 내고, 모두 자기 폰에 답만 적어요.</p>
+            <p class="sub" style="margin-top: 4px">문제를 화면에 띄우고 싶거나 보기를 주고 싶을 때만 아래에 넣어 주세요. 넣은 문제가 끝나면 말로 내는 문제로 이어져요.</p>
           </div>
           <van-cell-group inset>
             <van-field v-model="form.text" label="문제" type="textarea" rows="2" autosize placeholder="예: 우리 중 가장 먼저 결혼할 사람은?" maxlength="200" />
@@ -116,20 +117,23 @@ watch(() => quiz.value?.scored, (v, old) => { if (v && old === false) sfx.coin()
           </section>
           <div class="row" style="margin-top: 14px">
             <van-button class="grow" plain type="danger" :disabled="busy" @click="end">취소</van-button>
-            <van-button class="grow" type="primary" :loading="busy" :disabled="!quiz.total" style="flex: 2" @click="control('start')">{{ quiz.total }}문제로 시작</van-button>
+            <van-button class="grow" type="primary" :loading="busy" style="flex: 2" @click="control('start')">{{ quiz.total ? `${quiz.total}문제로 시작` : '문제 없이 바로 시작' }}</van-button>
           </div>
         </template>
-        <van-empty v-else image="search" description="사회자가 문제를 넣고 있어요. 시작하면 이 화면에 문제가 떠요." />
+        <van-empty v-else image="search" description="사회자가 준비하고 있어요. 시작하면 이 화면에 답 적는 칸이 떠요." />
       </template>
 
       <!-- 진행 -->
       <template v-else-if="q">
         <div class="row" style="margin-bottom: 8px">
-          <van-tag type="primary" round size="large" class="num">{{ quiz.current }}/{{ quiz.total }}</van-tag>
+          <van-tag type="primary" round size="large" class="num">{{ quiz.current }}번</van-tag>
           <span class="sub grow">{{ q.points }}점짜리 문제</span>
           <span class="sub num">{{ answers.length }}/{{ players.length }}명 제출</span>
         </div>
-        <div :key="q.id" class="box pop-in"><p style="font-size: 21px; font-weight: 800; line-height: 1.4; letter-spacing: -0.3px">{{ q.text }}</p></div>
+        <div :key="q.id" class="box pop-in">
+          <p v-if="q.text" style="font-size: 21px; font-weight: 800; line-height: 1.4; letter-spacing: -0.3px">{{ q.text }}</p>
+          <p v-else style="font-size: 18px; font-weight: 700; line-height: 1.4">{{ s.is_mc ? '말로 문제를 내 주세요.' : `사회자 ${g.name(quiz.mc)}의 문제를 듣고 답을 적어 주세요.` }}</p>
+        </div>
 
         <!-- 답 내기 (공개 전, 사회자가 아닌 사람) -->
         <div v-if="!quiz.revealed && !s.is_mc" class="box stack">
@@ -143,6 +147,10 @@ watch(() => quiz.value?.scored, (v, old) => { if (v && old === false) sfx.coin()
           <p v-if="s.my_answer" class="sub" role="status">내 답: <strong style="color: var(--brand)">{{ s.my_answer }}</strong>. 공개 전까지 바꿀 수 있어요.</p>
           <p v-else class="sub">아직 답을 안 냈어요.</p>
         </div>
+        <form v-if="!quiz.revealed && s.is_mc && !q.answer" class="row" style="margin-top: 12px" @submit.prevent="saveKey">
+          <van-field v-model="key" class="grow" placeholder="정답 (선택). 적어 두면 자동으로 채점해요" maxlength="60" aria-label="정답" style="padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 12px" />
+          <van-button plain type="primary" native-type="submit" :disabled="busy || !key.trim()">저장</van-button>
+        </form>
         <div v-if="!quiz.revealed && s.is_mc && q.answer" class="banner" style="margin-top: 12px">{{ q.answer }}<span style="display: block; font-size: 13px; font-weight: 600; opacity: 0.85">정답. 아직 나만 보여요</span></div>
 
         <!-- 공개 전: 누가 냈는지만 -->
@@ -175,7 +183,7 @@ watch(() => quiz.value?.scored, (v, old) => { if (v && old === false) sfx.coin()
           <van-button v-if="!quiz.revealed" type="primary" size="large" :loading="busy" style="margin-top: 14px" @click="control('reveal')">정답 공개 ({{ answers.length }}명 제출)</van-button>
           <template v-else>
             <van-button type="primary" size="large" :loading="busy" :disabled="quiz.scored || !correctCount" style="margin-top: 14px" @click="control('score')">{{ quiz.scored ? '점수를 줬어요' : `맞힌 ${correctCount}명에게 ${q.points}점 주기` }}</van-button>
-            <van-button block plain type="primary" :disabled="busy || quiz.current >= quiz.total" style="margin-top: 10px" @click="control('next')">{{ quiz.current >= quiz.total ? '마지막 문제였어요' : '다음 문제' }}</van-button>
+            <van-button block plain type="primary" :disabled="busy" style="margin-top: 10px" @click="control('next')">{{ quiz.current >= quiz.total ? '다음 문제 (말로 내기)' : '다음 문제' }}</van-button>
           </template>
           <van-button block plain type="danger" :disabled="busy" style="margin-top: 10px" @click="end">퀴즈 끝내기</van-button>
         </template>

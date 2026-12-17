@@ -1165,11 +1165,17 @@ begin
   select count(*) into n from quiz_questions where quiz_id = p_quiz;
   select * into cur from quiz_questions where quiz_id = p_quiz and ord = q.current;
   if p_action = 'start' then
-    if n = 0 then raise exception '문제를 먼저 넣어 주세요'; end if;
+    -- 문제를 안 넣고 시작하면 말로 내는 문제(빈 문제)로 진행한다
+    if n = 0 then insert into quiz_questions(quiz_id, ord, text) values (p_quiz, 1, ''); end if;
     update quiz_questions x set ord = r.rn from (select id, row_number() over (order by ord, id) rn from quiz_questions where quiz_id = p_quiz) r where x.id = r.id;
     update quiz_games set status = 'playing', current = 1, revealed = false, scored = false where id = p_quiz;
   elsif p_action = 'next' then
-    if q.status <> 'playing' or q.current >= n then raise exception '마지막 문제예요'; end if;
+    if q.status <> 'playing' then raise exception '퀴즈가 진행 중이 아니에요'; end if;
+    -- 넣어 둔 문제가 끝나면 말로 내는 문제를 이어서 만든다
+    if q.current >= n then
+      if n >= 200 then raise exception '문제는 200개까지예요'; end if;
+      insert into quiz_questions(quiz_id, ord, text) values (p_quiz, n + 1, '');
+    end if;
     update quiz_games set current = current + 1, revealed = false, scored = false where id = p_quiz;
   elsif p_action = 'reveal' then
     if q.status <> 'playing' or cur.id is null then raise exception '공개할 문제가 없어요'; end if;
@@ -1188,6 +1194,19 @@ begin
     delete from quiz_games where id = p_quiz;
   else raise exception '알 수 없는 동작이에요';
   end if;
+end $$;
+
+-- 사회자: 공개 전에 지금 문제의 정답을 적어 둔다(말로 낸 문제도 자동 채점되게). 비우면 지운다.
+create or replace function public.qz_set_answer(p_quiz bigint, p_answer text) returns void
+language plpgsql security definer set search_path = public as $$
+declare q quiz_games%rowtype; v_me uuid;
+begin
+  select * into q from quiz_games where id = p_quiz;
+  if not found then raise exception '퀴즈를 찾을 수 없어요'; end if;
+  v_me := _me(q.group_id);
+  if not _qz_can(q, v_me) then raise exception '사회자만 할 수 있어요'; end if;
+  if q.status <> 'playing' or q.revealed then raise exception '공개하기 전에만 적을 수 있어요'; end if;
+  update quiz_questions set answer = nullif(left(trim(coalesce(p_answer, '')), 60), '') where quiz_id = p_quiz and ord = q.current;
 end $$;
 
 -- 사회자: 공개한 뒤 한 사람의 정답 여부를 손으로 고친다(주관식 채점)

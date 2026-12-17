@@ -168,9 +168,9 @@ onUnmounted(() => { clearInterval(clock); document.removeEventListener('visibili
 
           <!-- 동시 퀴즈 -->
           <section v-else-if="scene === 'quiz'" class="scene">
-            <h2 class="scene-title">동시 퀴즈 <span class="num">{{ quiz.quiz.current }}/{{ quiz.quiz.total }}</span> <span v-if="quiz.question">{{ quiz.question.points }}점</span></h2>
+            <h2 class="scene-title">동시 퀴즈 <span class="num">{{ quiz.quiz.current }}번</span> <span v-if="quiz.question">{{ quiz.question.points }}점</span></h2>
             <template v-if="quiz.question">
-              <p :key="quiz.question.id" class="question pop-in">{{ quiz.question.text }}</p>
+              <p :key="quiz.question.id" class="question pop-in">{{ quiz.question.text || '문제를 듣고 폰에 답을 적어 주세요' }}</p>
               <ul v-if="quiz.question.choices" class="choices">
                 <li v-for="c in quiz.question.choices" :key="c" :class="{ right: quiz.quiz.revealed && quiz.question.answer === c }">{{ c }}</li>
               </ul>
