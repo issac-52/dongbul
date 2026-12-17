@@ -409,7 +409,7 @@ await shot(np, '17-scores-next-event')
   await host.locator('.van-dialog').getByRole('button', { name: '내보내기' }).click()
   await host.getByText(`${names[5]}을 내보냈어요`).waitFor()
   await host.locator('.van-popup').first().waitFor({ state: 'hidden' })
-  assert.equal(await host.locator('.van-cell-group .van-cell', { hasText: names[5] }).count(), 0)
+  assert.equal(await host.locator('.van-cell__title').getByText(names[5], { exact: true }).count(), 0)   // 지난 모임 우승자 칸에 같은 이름이 나올 수 있어 멤버 칸만 본다
   await pages[5].goto(`${BASE}#/g/${gid}`); await pages[5].getByText('이 기기는 지금 이 모임의 멤버가 아니에요').waitFor()
   await host.locator('.van-cell__title').getByText(names[1], { exact: true }).click()
   await host.getByRole('button', { name: '방장 넘기기' }).click()
