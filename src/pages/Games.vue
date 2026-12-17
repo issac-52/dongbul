@@ -1,6 +1,8 @@
 <script setup>
 import { inject, computed } from 'vue'
 const g = inject('group')
+// 모임 화면을 떠나지 않게 새 창으로 연다
+const openSeotda = () => window.open('https://seotda-psi.vercel.app/', '_blank', 'noopener')
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 </script>
 
@@ -26,5 +28,15 @@ const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
       </van-cell>
     </van-cell-group>
     <p class="sub" style="margin: 10px 4px 0">한 명만 먼저 맞히는 퀴즈는 아래 탭의 "버저"를 쓰면 돼요.</p>
+
+    <section class="section">
+      <h2 class="section-title">혼자 하는 미니게임</h2>
+      <van-cell-group inset>
+        <van-cell title="섯다" label="방장이 만들고 있는 게임의 체험판이에요. 끝까지 깨면 선물이 있을지도?" icon="gem-o" is-link center role="link" @click="openSeotda">
+          <template #value><van-tag plain type="primary" round>체험판</van-tag></template>
+        </van-cell>
+      </van-cell-group>
+      <p class="sub" style="margin: 8px 4px 0">새 창으로 열려요. 모임 화면은 그대로 남아 있어요.</p>
+    </section>
   </main>
 </template>
