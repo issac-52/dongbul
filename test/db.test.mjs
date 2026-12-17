@@ -32,7 +32,7 @@ await rejects(call(users[1], 'gift_add', { ...G, p_title: 'x', p_hint: '', p_pho
 st = await call(users[2], 'get_state', G)
 assert.equal(st.gifts.length, 3); assert.equal(st.members.filter(m => m.has_gift).length, 2)
 let seen = st.gifts.find(x => x.id === g1)
-assert.equal(seen.title, null); assert.equal(seen.member_id, null); assert.equal(seen.hint, '겨울 필수'); assert.equal(seen.has_photo, false); assert.equal(seen.opened, false)
+assert.equal(seen.title, null); assert.equal(seen.member_id, ids[1]); assert.equal(seen.hint, '겨울 필수'); assert.equal(seen.has_photo, false); assert.equal(seen.opened, false)
 assert.equal(st.gifts.find(x => x.id === g2).title, '하이볼 잔'); assert.equal(JSON.stringify(st).includes('AAAA'), false)
 await rejects(call(users[2], 'gift_photo', { p_gift: g1 }), /열리지 않은/)
 assert.equal(await call(users[1], 'gift_photo', { p_gift: g1 }), PHOTO)

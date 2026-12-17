@@ -7,7 +7,15 @@ import DrawResult from './DrawResult.vue'
 const g = inject('group')
 const link = computed(() => `${location.origin}${location.pathname}#/?code=${g.group.code}`)
 const giftCount = computed(() => g.gifts.length)
-const gameOn = computed(() => mafiaOn.value || g.liarOn || g.photoOn || g.quizOn)
+const menu = computed(() => [
+  { path: 'scores', text: '점수판', icon: 'medal-o', tone: 'b4' },
+  { path: 'buzzer', text: '퀴즈 버저', icon: 'bell', tone: '', dot: g.buzzerOpen },
+  { path: 'poll', text: '투표', icon: 'bar-chart-o', tone: 'b2', dot: g.pollOpen },
+  { path: 'games', text: '게임', icon: 'fire-o', tone: 'b5', dot: gameOn.value },
+  { path: 'draw', text: '랜덤 뽑기', icon: 'aim', tone: 'b3' },
+  { path: 'gift', text: '선물', icon: 'gift-o', tone: 'b6', count: giftCount.value },
+])
+const gameOn = computed(() => mafiaOn.value || g.liarOn || g.photoOn || g.quizOn || g.songOn)
 const top = computed(() => g.members.map(m => ({ ...m, total: g.score(m.id) })).filter(m => m.total !== 0).sort((a, b) => b.total - a.total).slice(0, 3))
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 async function share() {
@@ -37,14 +45,14 @@ async function share() {
     </div>
 
     <section class="section">
-      <van-grid :column-num="3" :border="false" clickable style="border-radius: 16px; overflow: hidden">
-        <van-grid-item icon="medal-o" text="점수판" :to="`/g/${g.id}/scores`" />
-        <van-grid-item icon="bell" text="퀴즈 버저" :to="`/g/${g.id}/buzzer`" :dot="g.buzzerOpen" />
-        <van-grid-item icon="bar-chart-o" text="투표" :to="`/g/${g.id}/poll`" :dot="g.pollOpen" />
-        <van-grid-item icon="fire-o" text="게임" :to="`/g/${g.id}/games`" :dot="gameOn" />
-        <van-grid-item icon="aim" text="랜덤 뽑기" :to="`/g/${g.id}/draw`" />
-        <van-grid-item icon="gift-o" text="선물" :to="`/g/${g.id}/gift`" :badge="giftCount || ''" />
-      </van-grid>
+      <nav class="tiles" aria-label="메뉴">
+        <RouterLink v-for="x in menu" :key="x.path" :to="`/g/${g.id}/${x.path}`" class="tile">
+          <span class="bubble" :class="x.tone" aria-hidden="true"><van-icon :name="x.icon" /></span>
+          {{ x.text }}
+          <span v-if="x.dot" class="dot" role="status" aria-label="진행 중"></span>
+          <span v-if="x.count" class="count num">{{ x.count }}</span>
+        </RouterLink>
+      </nav>
     </section>
 
     <section v-if="top.length" class="section">

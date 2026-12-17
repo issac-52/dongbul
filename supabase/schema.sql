@@ -561,7 +561,7 @@ begin
     -- 열리기 전 선물은 힌트만 보인다. 누가 뭘 가져왔는지는 본인만 안다.
     'gifts', (select coalesce(jsonb_agg(jsonb_build_object(
         'id', x.id, 'opened', x.opened_at is not null, 'opened_at', x.opened_at, 'mine', x.member_id = v_me, 'hint', x.hint,
-        'member_id', case when x.opened_at is not null or x.member_id = v_me then x.member_id end,
+        'member_id', x.member_id,                 -- 누구의 상자인지는 처음부터 보인다. 내용(이름, 사진)만 열릴 때까지 숨긴다.
         'title', case when x.opened_at is not null or x.member_id = v_me then x.title end,
         'has_photo', x.photo is not null and (x.opened_at is not null or x.member_id = v_me)
       ) order by md5(x.id::text)), '[]'::jsonb) from gifts x where x.event_id = e.id),

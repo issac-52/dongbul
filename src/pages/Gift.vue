@@ -116,10 +116,11 @@ onMounted(() => { for (const x of mine.value) if (x.has_photo) loadPhoto(x.id) }
             <van-tag type="primary" round style="margin-top: 4px">{{ g.name(x.member_id) }}</van-tag>
           </div>
           <button v-else type="button" class="gift-box" :style="{ animationDelay: `${(i % 5) * 0.7}s`, '--hue': `${(x.id * 47) % 360}deg` }"
-            :aria-label="`${x.no}번 선물 상자${x.hint ? ', 힌트: ' + x.hint : ''}`" @click="tapBox(x)">
+            :aria-label="`${g.name(x.member_id)}의 선물상자${x.hint ? ', 힌트: ' + x.hint : ''}`" @click="tapBox(x)">
             <span class="lid"></span><span class="num">{{ x.no }}</span>
             <span v-if="x.hint" class="hint">{{ x.hint }}</span>
           </button>
+          <p v-if="!x.opened" class="owner"><strong>{{ g.name(x.member_id) }}</strong>의 선물상자</p>
         </div>
       </div>
       <div v-else class="box"><p class="sub">아직 들어온 선물이 없어요.</p></div>
@@ -137,21 +138,24 @@ onMounted(() => { for (const x of mine.value) if (x.has_photo) loadPhoto(x.id) }
 
 <style scoped>
 .gift-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.gift-slot { aspect-ratio: 1; display: flex; }
+.gift-slot { display: flex; flex-direction: column; min-width: 0; }
+.gift-slot > .gift-box, .gift-slot > .gift-card { aspect-ratio: 1; flex: none; width: 100%; }
+.owner { margin-top: 6px; text-align: center; font-size: 12.5px; line-height: 1.3; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.owner strong { color: var(--text); }
 .gift-box {
-  position: relative; flex: 1; border: 0; border-radius: 14px; cursor: pointer; color: #fff; font-size: 22px; font-weight: 800;
+  position: relative; flex: 1; border: 0; border-radius: 22px; cursor: pointer; color: #fff; font-size: 22px; font-weight: 800;
   background: var(--brand); filter: hue-rotate(var(--hue)); animation: wiggle 3.5s ease-in-out infinite; transform-origin: 50% 90%;
   box-shadow: inset 0 -8px 0 rgba(0, 0, 0, 0.12); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px;
 }
 .gift-box::before, .gift-box::after { content: ''; position: absolute; background: rgba(255, 255, 255, 0.55); }
 .gift-box::before { left: 50%; top: 0; bottom: 0; width: 14px; margin-left: -7px; }
 .gift-box::after { top: 34%; left: 0; right: 0; height: 14px; }
-.gift-box .lid { position: absolute; left: -4px; right: -4px; top: -4px; height: 26%; border-radius: 10px; background: inherit; box-shadow: inset 0 -5px 0 rgba(0, 0, 0, 0.14); }
+.gift-box .lid { position: absolute; left: -4px; right: -4px; top: -4px; height: 26%; border-radius: 16px; background: inherit; box-shadow: inset 0 -5px 0 rgba(0, 0, 0, 0.14); }
 .gift-box .num { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: #fff; color: var(--brand); font-size: 16px; }
 .gift-box .hint { position: relative; z-index: 1; max-width: 100%; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.45); font-size: 11.5px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gift-box:active { transform: scale(0.94); }
 .gift-box:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
-.gift-card { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 8px; text-align: center; border-radius: 14px; background: var(--surface); box-shadow: inset 0 0 0 2px var(--brand); font-size: 14.5px; line-height: 1.3; }
+.gift-card { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 8px; text-align: center; border-radius: 22px; background: var(--surface); box-shadow: inset 0 0 0 2px var(--brand); font-size: 14.5px; line-height: 1.3; }
 .thumb { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; }
 .gift-card.has-photo { padding: 0 0 6px; overflow: hidden; cursor: pointer; justify-content: flex-start; }
 .gift-photo { width: 100%; flex: 1; min-height: 0; object-fit: cover; margin-bottom: 2px; }
