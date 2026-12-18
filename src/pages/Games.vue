@@ -2,7 +2,12 @@
 import { inject, computed } from 'vue'
 const g = inject('group')
 // 모임 화면을 떠나지 않게 새 창으로 연다
-const openSeotda = () => window.open('https://seotda-psi.vercel.app/', '_blank', 'noopener')
+const open = url => window.open(url, '_blank', 'noopener')
+// 방장이 만들고 있는 게임의 체험판. 늘리려면 여기에 한 줄 추가하면 된다.
+const minis = [
+  { title: '섯다', desc: '방장이 만들고 있는 게임이에요. 끝까지 깨면 선물이 있을지도?', icon: 'gem-o', tone: 'b6', url: 'https://seotda-psi.vercel.app/' },
+  { title: '강화디펜스', desc: '무기를 강화해서 몰려오는 적을 막아요. 방장이 만든 또 다른 게임이에요.', icon: 'shield-o', tone: 'b4', url: 'https://smith-and-hold.vercel.app/' },
+]
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 const games = computed(() => [
   { path: 'mafia', title: '마피아', desc: '사회자 없이 밤, 낮, 투표가 자동으로 넘어가요.', icon: 'fire-o', tone: '', on: mafiaOn.value, tag: '진행 중' },
@@ -29,11 +34,11 @@ const games = computed(() => [
 
     <section class="section">
       <h2 class="section-title">혼자 하는 미니게임</h2>
-      <button type="button" class="tile" role="link" @click="openSeotda">
-        <span class="bubble b6" aria-hidden="true"><van-icon name="gem-o" /></span>
+      <button v-for="x in minis" :key="x.url" type="button" class="tile" role="link" @click="open(x.url)">
+        <span class="bubble" :class="x.tone" aria-hidden="true"><van-icon :name="x.icon" /></span>
         <span class="t-body">
-          <span class="t-title">섯다<van-tag plain type="primary" round>체험판</van-tag></span>
-          <span class="t-desc" style="display: block">방장이 만들고 있는 게임이에요. 끝까지 깨면 선물이 있을지도?</span>
+          <span class="t-title">{{ x.title }}<van-tag plain type="primary" round>체험판</van-tag></span>
+          <span class="t-desc" style="display: block">{{ x.desc }}</span>
         </span>
         <van-icon name="arrow" class="t-arrow" aria-hidden="true" />
       </button>
