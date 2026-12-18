@@ -3,10 +3,11 @@ import { inject, computed } from 'vue'
 const g = inject('group')
 // 모임 화면을 떠나지 않게 새 창으로 연다
 const open = url => window.open(url, '_blank', 'noopener')
-// 방장이 만들고 있는 게임의 체험판. 늘리려면 여기에 한 줄 추가하면 된다.
+// 방장이 만든 게임 체험판과 사이트. 늘리려면 여기에 한 줄 추가하면 된다.
 const minis = [
-  { title: '섯다', desc: '방장이 만들고 있는 게임이에요. 끝까지 깨면 선물이 있을지도?', icon: 'gem-o', tone: 'b6', url: 'https://seotda-psi.vercel.app/' },
-  { title: '강화디펜스', desc: '무기를 강화해서 몰려오는 적을 막아요. 방장이 만든 또 다른 게임이에요.', icon: 'shield-o', tone: 'b4', url: 'https://smith-and-hold.vercel.app/' },
+  { title: '섯다', desc: '방장이 만들고 있는 게임이에요. 끝까지 깨면 선물이 있을지도?', icon: 'gem-o', tone: 'b6', tag: '체험판', url: 'https://seotda-psi.vercel.app/' },
+  { title: '강화디펜스', desc: '무기를 강화해서 몰려오는 적을 막아요. 방장이 만든 또 다른 게임이에요.', icon: 'shield-o', tone: 'b4', tag: '체험판', url: 'https://smith-and-hold.vercel.app/' },
+  { title: '오늘의 가챠', desc: '게임은 아니고, 오늘의 뽑기 운을 알려 줘요. 뽑기 전에 한 번 보고 가요.', icon: 'star-o', tone: 'b5', tag: '운세', url: 'https://today-gatch.vercel.app/' },
 ]
 const mafiaOn = computed(() => !!g.mafia && g.mafia.status !== 'ended')
 const games = computed(() => [
@@ -33,11 +34,11 @@ const games = computed(() => [
     <p class="sub" style="margin: 12px 4px 0">한 명만 먼저 맞히는 퀴즈는 아래 탭의 "버저"를 쓰면 돼요.</p>
 
     <section class="section">
-      <h2 class="section-title">혼자 하는 미니게임</h2>
+      <h2 class="section-title">방장이 만든 것들</h2>
       <button v-for="x in minis" :key="x.url" type="button" class="tile" role="link" @click="open(x.url)">
         <span class="bubble" :class="x.tone" aria-hidden="true"><van-icon :name="x.icon" /></span>
         <span class="t-body">
-          <span class="t-title">{{ x.title }}<van-tag plain type="primary" round>체험판</van-tag></span>
+          <span class="t-title">{{ x.title }}<van-tag plain type="primary" round>{{ x.tag }}</van-tag></span>
           <span class="t-desc" style="display: block">{{ x.desc }}</span>
         </span>
         <van-icon name="arrow" class="t-arrow" aria-hidden="true" />
